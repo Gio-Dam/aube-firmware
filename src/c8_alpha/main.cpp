@@ -5,7 +5,7 @@
 #include <HTTPUpdate.h>
 
 #define HARDWARE_MODEL "c8-alpha"
-#define FIRMWARE_VERSION "v0.2.6"
+#define FIRMWARE_VERSION "v0.2.7"
 #define API_BASE_URL "https://iot.comm-unic8.fr"
 #include <WiFiClientSecure.h>
 #include <Preferences.h>
@@ -29,6 +29,7 @@ Preferences preferences;
 bool wifiProvisioned = false;
 String storedSSID = "";
 String storedPass = "";
+String claimToken = "";
 
 void checkForUpdates();
 
@@ -61,6 +62,18 @@ struct DayConfig {
 DayConfig weeklySchedules[7];
 String exceptions[10];
 int numExceptions = 0;
+
+struct OneTimeSchedule {
+  bool activeWake;
+  uint8_t wakeHour;
+  uint8_t wakeMinute;
+  uint8_t fadeWake;
+  bool activeSleep;
+  uint8_t sleepHour;
+  uint8_t sleepMinute;
+  uint8_t fadeSleep;
+};
+OneTimeSchedule oneTimeConfig = {false, 7, 0, 30, false, 22, 0, 30};
 
 // Palettes réalistes pour aube et crépuscule
 uint32_t wakeUpColors[7] = {0x000000, 0x08081A, 0x2B164D, 0x8B2252, 0xFF4040, 0xFF7F00, 0xFFE4B5};
@@ -375,28 +388,68 @@ void checkSchedules() {
   int sleepStartMinutes = (todayConfig.sleepHour * 60 + todayConfig.sleepMinute) - todayConfig.fadeSleep;
   if (sleepStartMinutes < 0) sleepStartMinutes += 1440;
 
-  // Le planning ne s'exécute que si l'utilisateur n'a pas pris le contrôle manuel.
-  // L'aube ne se déclenche que si la lampe est éteinte (ne pas interrompre l'utilisateur).
-  if (currentTotalMinutes == dawnStartMinutes && !isLampOn && !userHasManualControl) {
+  // Check One-Time Wake
+  bool isOneTimeWakeTriggered = false;
+  if (oneTimeConfig.activeWake) {
+    int otDawnStart = (oneTimeConfig.wakeHour * 60 + oneTimeConfig.wakeMinute) - oneTimeConfig.fadeWake;
+    if (otDawnStart < 0) otDawnStart += 1440;
+    if (currentTotalMinutes == otDawnStart && !isLampOn && !userHasManualControl) {
+      currentEffect = "sunrise";
+      sunriseDurationMillis = (unsigned long)oneTimeConfig.fadeWake * 60000UL;
+      sunriseStartTime = millis();
+      isLiveMode = true;
+      isLampOn = true;
+      oneTimeConfig.activeWake = false; // Désactivation après utilisation
+      isOneTimeWakeTriggered = true;
+      publishState();
+      Serial.println("⏰ Déclenchement de l'aube ponctuelle (One-Time) !");
+    }
+  }
+
+  // Check One-Time Sleep
+  bool isOneTimeSleepTriggered = false;
+  if (oneTimeConfig.activeSleep) {
+    int otSleepStart = (oneTimeConfig.sleepHour * 60 + oneTimeConfig.sleepMinute) - oneTimeConfig.fadeSleep;
+    if (otSleepStart < 0) otSleepStart += 1440;
+    if (currentTotalMinutes == otSleepStart && isLampOn && !userHasManualControl) {
+      currentEffect = "sunset";
+      sunsetDurationMillis = (unsigned long)oneTimeConfig.fadeSleep * 60000UL;
+      sunsetStartTime = millis();
+      isLiveMode = true;
+      isLampOn = true;
+      oneTimeConfig.activeSleep = false; // Désactivation après utilisation
+      isOneTimeSleepTriggered = true;
+      publishState();
+      Serial.println("⏰ Déclenchement du crépuscule ponctuel (One-Time) !");
+    }
+  }
+
+  // Fallback to Weekly Schedule si le One-Time n'a pas pris le dessus
+  if (!isOneTimeWakeTriggered && currentTotalMinutes == dawnStartMinutes && !isLampOn && !userHasManualControl) {
     currentEffect = "sunrise";
     sunriseDurationMillis = (unsigned long)todayConfig.fadeWakeUp * 60000UL;
     sunriseStartTime = millis();
     isLiveMode = true;
     isLampOn = true;
     publishState();
-    Serial.println("⏰ Déclenchement de l'aube locale !");
-  } else if (currentTotalMinutes == sleepStartMinutes && isLampOn && !userHasManualControl) {
+    Serial.println("⏰ Déclenchement de l'aube locale (Hebdo) !");
+  } else if (!isOneTimeSleepTriggered && currentTotalMinutes == sleepStartMinutes && isLampOn && !userHasManualControl) {
     currentEffect = "sunset";
     sunsetDurationMillis = (unsigned long)todayConfig.fadeSleep * 60000UL;
     sunsetStartTime = millis();
     isLiveMode = true;
     isLampOn = true;
     publishState();
-    Serial.println("⏰ Déclenchement du crépuscule local !");
+    Serial.println("⏰ Déclenchement du crépuscule local (Hebdo) !");
   } else {
-    // Extinction totale à l'heure exacte du coucher, uniquement si le planning l'a déclenchée.
+    // Extinction totale
     int sleepTotalMinutes = todayConfig.sleepHour * 60 + todayConfig.sleepMinute;
-    if (currentTotalMinutes == sleepTotalMinutes && isLampOn && !userHasManualControl) {
+    int otSleepTotalMinutes = oneTimeConfig.sleepHour * 60 + oneTimeConfig.sleepMinute;
+    
+    // Si l'heure d'extinction ponctuelle correspond ou si l'heure d'extinction hebdo correspond
+    bool isExtinctionTime = (oneTimeConfig.activeSleep && currentTotalMinutes == otSleepTotalMinutes) || (!oneTimeConfig.activeSleep && currentTotalMinutes == sleepTotalMinutes);
+
+    if (isExtinctionTime && isLampOn && !userHasManualControl) {
         isLampOn = false;
         publishState();
         Serial.println("⏰ Extinction automatique (fin du crépuscule) !");
@@ -449,7 +502,23 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
-  String action = "alarm"; // fallback
+  if (doc["oneTime"].is<JsonObject>()) {
+    JsonObject ot = doc["oneTime"];
+    if (ot["activeWake"].is<bool>()) oneTimeConfig.activeWake = ot["activeWake"];
+    if (ot["wakeHour"].is<int>()) oneTimeConfig.wakeHour = ot["wakeHour"];
+    if (ot["wakeMinute"].is<int>()) oneTimeConfig.wakeMinute = ot["wakeMinute"];
+    if (ot["fadeWake"].is<int>()) oneTimeConfig.fadeWake = ot["fadeWake"];
+    
+    if (ot["activeSleep"].is<bool>()) oneTimeConfig.activeSleep = ot["activeSleep"];
+    if (ot["sleepHour"].is<int>()) oneTimeConfig.sleepHour = ot["sleepHour"];
+    if (ot["sleepMinute"].is<int>()) oneTimeConfig.sleepMinute = ot["sleepMinute"];
+    if (ot["fadeSleep"].is<int>()) oneTimeConfig.fadeSleep = ot["fadeSleep"];
+    
+    Serial.println("Action: Mise à jour One-Time Sleep/Wake");
+    return;
+  }
+
+  String action = doc["action"] | ""; // fallback
   if (doc["action"].is<String>()) {
     action = doc["action"].as<String>();
   }
@@ -649,6 +718,9 @@ void publishStatus() {
   doc["model"] = HARDWARE_MODEL;
   doc["status"] = "online";
   doc["rssi"] = WiFi.RSSI();
+  if (claimToken.length() > 0) {
+    doc["claimToken"] = claimToken;
+  }
   String output;
   serializeJson(doc, output);
   client.publish(mqttTopicStatus.c_str(), output.c_str(), true);
@@ -773,6 +845,28 @@ void maintainMQTTConnection() {
 
 // --- GESTION DU WI-FI ---
 
+String generateClaimToken() {
+  char buf[33];
+  snprintf(buf, sizeof(buf), "%08x%08x%08x%08x",
+           esp_random(), esp_random(), esp_random(), esp_random());
+  return String(buf);
+}
+
+String escapeHtml(const String& input) {
+  String out;
+  out.reserve(input.length());
+  for (unsigned int i = 0; i < input.length(); i++) {
+    char c = input.charAt(i);
+    if (c == '&') out += "&amp;";
+    else if (c == '<') out += "&lt;";
+    else if (c == '>') out += "&gt;";
+    else if (c == '"') out += "&quot;";
+    else if (c == '\'') out += "&#39;";
+    else out += c;
+  }
+  return out;
+}
+
 void startAPMode() {
   Serial.println("Scan des réseaux Wi-Fi en cours...");
   WiFi.mode(WIFI_STA);
@@ -861,12 +955,25 @@ void startAPMode() {
   server.on("/save", HTTP_POST, []() {
     String ssid = server.arg("ssid");
     String pass = server.arg("pass");
-    
+    ssid.trim();
+
+    if (ssid.length() == 0) {
+      server.send(400, "text/plain", "SSID requis.");
+      return;
+    }
+
+    // Jeton aléatoire à usage de preuve physique lors de la réclamation
+    claimToken = generateClaimToken();
+
     preferences.begin("wifi", false);
     preferences.putString("ssid", ssid);
     preferences.putString("pass", pass);
+    preferences.putString("claimToken", claimToken);
     preferences.end();
-    
+
+    String safeSsid = escapeHtml(ssid);
+    String claimUrl = String(API_BASE_URL) + "/claim?deviceId=" + chipId + "&token=" + claimToken;
+
     String html = R"HTML(
       <!DOCTYPE html>
       <html lang="fr">
@@ -885,7 +992,9 @@ void startAPMode() {
           h2 { margin: 0 0 12px; font-size: 20px; font-weight: 600; color: var(--text); }
           p { color: var(--muted); font-size: 15px; line-height: 1.5; margin: 0; }
           b { color: var(--text); font-weight: 600; }
-          .spinner { margin: 32px auto 0; width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--text); border-radius: 50%; animation: spin 1s linear infinite; }
+          .spinner { margin: 28px auto 0; width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--text); border-radius: 50%; animation: spin 1s linear infinite; }
+          .btn { display: inline-block; width: 100%; box-sizing: border-box; margin-top: 24px; padding: 12px 16px; border-radius: 8px; background-color: var(--primary); color: var(--bg); font-size: 15px; font-weight: 500; text-decoration: none; transition: opacity 0.2s; }
+          .btn:hover { opacity: 0.9; }
           @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
         </style>
       </head>
@@ -893,13 +1002,20 @@ void startAPMode() {
         <div class="container">
           <svg class="logo-svg" viewBox="0 0 430.58 430.54" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" fill-rule="evenodd" d="m430.58,283.73v146.81H0V0h430.57v172.68c-24.85-4.42-53.11-6.91-82.97-6.91-100.06,0-181.44,27.97-181.44,62.43s81.37,62.43,181.44,62.43c29.86,0,58.12-2.48,82.97-6.91h.01Zm-233.18,6.91c-100.07,0-181.44,27.99-181.44,62.43s81.37,62.45,181.44,62.45,181.44-27.99,181.44-62.45-81.37-62.43-181.44-62.43Z"/></svg>
           <h2>Configuration réussie</h2>
-          <p>La lampe va redémarrer et tenter de se connecter au réseau :<br><br><b>)HTML" + ssid + R"HTML(</b></p>
+          <p>La lampe redémarre pour se connecter à :<br><br><b>)HTML" + safeSsid + R"HTML(</b></p>
+          <p style="margin-top: 16px; font-size: 13px;">Patientez quelques secondes le temps que votre téléphone retrouve Internet...</p>
           <div class="spinner"></div>
+          <a class="btn" href=")HTML" + claimUrl + R"HTML(">Continuer vers AUBE</a>
         </div>
+        <script>
+          setTimeout(function() {
+            window.location.href = ")HTML" + claimUrl + R"HTML(";
+          }, 7000);
+        </script>
       </body>
       </html>
     )HTML";
-    
+
     server.send(200, "text/html", html);
     delay(2000);
     ESP.restart();
@@ -1006,7 +1122,7 @@ void setup() {
   Serial.println("MQTT Topic (State) : " + mqttTopicState);
   Serial.println("==========================================");
   Serial.println(">>> LIEN D'ASSOCIATION (QR CODE) <<<");
-  Serial.println("https://app.aube.studio/claim?deviceId=" + chipId);
+  Serial.println(String(API_BASE_URL) + "/claim?deviceId=" + chipId);
   Serial.println("Ou utilisez l'identifiant manuel : " + chipId);
   Serial.println("==========================================\n");
   
@@ -1016,6 +1132,7 @@ void setup() {
   preferences.begin("wifi", false);
   storedSSID = preferences.getString("ssid", "");
   storedPass = preferences.getString("pass", "");
+  claimToken = preferences.getString("claimToken", "");
   preferences.end();
   
   if (storedSSID.length() > 0) {
