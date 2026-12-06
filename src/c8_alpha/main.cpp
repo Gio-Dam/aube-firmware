@@ -1003,14 +1003,30 @@ void startAPMode() {
           <svg class="logo-svg" viewBox="0 0 430.58 430.54" xmlns="http://www.w3.org/2000/svg"><path fill="currentColor" fill-rule="evenodd" d="m430.58,283.73v146.81H0V0h430.57v172.68c-24.85-4.42-53.11-6.91-82.97-6.91-100.06,0-181.44,27.97-181.44,62.43s81.37,62.43,181.44,62.43c29.86,0,58.12-2.48,82.97-6.91h.01Zm-233.18,6.91c-100.07,0-181.44,27.99-181.44,62.43s81.37,62.45,181.44,62.45,181.44-27.99,181.44-62.45-81.37-62.43-181.44-62.43Z"/></svg>
           <h2>Configuration réussie</h2>
           <p>La lampe redémarre pour se connecter à :<br><br><b>)HTML" + safeSsid + R"HTML(</b></p>
-          <p style="margin-top: 16px; font-size: 13px;">Patientez quelques secondes le temps que votre téléphone retrouve Internet...</p>
+          <p style="margin-top: 16px; font-size: 13px;" id="status-msg">En attente du retour d'Internet sur votre téléphone...</p>
           <div class="spinner"></div>
-          <a class="btn" href=")HTML" + claimUrl + R"HTML(">Continuer vers AUBE</a>
+          <a class="btn" id="continue-btn" href=")HTML" + claimUrl + R"HTML(">Continuer vers AUBE</a>
+          <button type="button" class="btn" style="margin-top: 10px; background: transparent; color: var(--text); border: 1px solid var(--border);" onclick="navigator.clipboard && navigator.clipboard.writeText(')HTML" + claimUrl + R"HTML(').then(function(){ document.getElementById('status-msg').textContent = 'Lien copié ! Ouvrez-le dans votre navigateur.'; })">Copier le lien</button>
         </div>
         <script>
-          setTimeout(function() {
-            window.location.href = ")HTML" + claimUrl + R"HTML(";
-          }, 7000);
+          (function() {
+            var target = ")HTML" + claimUrl + R"HTML(";
+            var redirected = false;
+            function tryRedirect() {
+              if (redirected) return;
+              fetch(")HTML" + String(API_BASE_URL) + R"HTML(/favicon.ico?_=" + Date.now(), { mode: "no-cors", cache: "no-store" })
+                .then(function() {
+                  redirected = true;
+                  document.getElementById("status-msg").textContent = "Internet détecté ! Redirection...";
+                  window.location.href = target;
+                })
+                .catch(function() {});
+            }
+            setTimeout(function() {
+              tryRedirect();
+              setInterval(tryRedirect, 2000);
+            }, 3500);
+          })();
         </script>
       </body>
       </html>
