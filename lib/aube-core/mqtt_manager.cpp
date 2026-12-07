@@ -33,6 +33,7 @@ static GroupConfig*     s_groupConfig = nullptr;
 static const char**     s_supportedEffects = nullptr;
 static int              s_numSupportedEffects = 0;
 
+static String s_topicLog;
 static String s_claimToken;
 static std::function<void()> s_onCheckForUpdates;
 static std::function<void()> s_onRestart;
@@ -112,10 +113,8 @@ static void applyLiveDoc(const JsonDocument& doc) {
 
 // --- MQTT Callback ---
 static void mqttCallback(char* topic, byte* payload, unsigned int length) {
-  String topicStr(topic);
-
   // Spotify
-  if (topicStr == s_topicSpotify) {
+  if (strcmp(topic, s_topicSpotify.c_str()) == 0) {
     JsonDocument doc;
     if (!deserializeJson(doc, payload, length)) {
       LampState& st = *s_state;
@@ -162,8 +161,8 @@ static void mqttCallback(char* topic, byte* payload, unsigned int length) {
   }
 
   // numLeds
-  if (doc["numLeds"].is<uint16_t>()) {
-    uint16_t n = doc["numLeds"];
+  if (doc["numLeds"].is<int>()) {
+    uint16_t n = (uint16_t)(int)doc["numLeds"];
     if (n > 0 && n != *s_numLeds) { *s_numLeds = n; NvsManager::saveNumLeds(n); }
   }
 
@@ -251,6 +250,7 @@ void setup(const Config& cfg, const String& chipId,
   s_topicState      = "communic8/lampe/" + chipId + "/state";
   s_topicStatus     = "communic8/lampe/" + chipId + "/status";
   s_topicSpotify    = "communic8/lampe/" + chipId + "/spotify";
+  s_topicLog        = "communic8/lampe/" + chipId + "/log";
   s_mqttClientId    = "COMMUNIC8-" + chipId;
   s_user = cfg.user; s_pass = cfg.password;
 
@@ -347,8 +347,7 @@ void publishOtaProgress(int percent) {
 void log(const String& msg) {
   Serial.println(msg);
   if (s_client.connected() && s_chipId.length() > 0) {
-    String topic = "communic8/lampe/" + s_chipId + "/log";
-    s_client.publish(topic.c_str(), msg.c_str());
+    s_client.publish(s_topicLog.c_str(), msg.c_str());
   }
 }
 
@@ -376,11 +375,17 @@ void updateGroupSubscriptions(const GroupConfig& newConfig) {
       Serial.println("Désabonné groupe: " + s_groupConfig->groups[i]);
     }
   }
-  // Abonnement aux nouveaux groupes
+  // Abonnement aux nouveaux groupes (seulement ceux pas déjà abonnés)
   for (int i = 0; i < newConfig.numGroups; i++) {
-    String t = "communic8/groupe/" + newConfig.groups[i] + "/config";
-    s_client.subscribe(t.c_str());
-    Serial.println("Abonné groupe: " + newConfig.groups[i]);
+    bool alreadySubscribed = false;
+    for (int j = 0; j < s_groupConfig->numGroups; j++) {
+      if (newConfig.groups[i] == s_groupConfig->groups[j]) { alreadySubscribed = true; break; }
+    }
+    if (!alreadySubscribed) {
+      String t = "communic8/groupe/" + newConfig.groups[i] + "/config";
+      s_client.subscribe(t.c_str());
+      Serial.println("Abonné groupe: " + newConfig.groups[i]);
+    }
   }
 }
 
