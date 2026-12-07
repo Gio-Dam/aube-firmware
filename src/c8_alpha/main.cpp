@@ -1144,6 +1144,7 @@ void setup() {
   
   client.setServer(mqtt_server, mqtt_port);
   client.setCallback(mqttCallback);
+  client.setBufferSize(1024);
 
   preferences.begin("wifi", false);
   storedSSID = preferences.getString("ssid", "");
@@ -1227,7 +1228,7 @@ void loop() {
   
 
   // Envoi retardé du statut MQTT pour éviter les deadlocks
-  if (pendingStatePublish && now - lastPendingPublishTime > 500) {
+  if (pendingStatePublish && now - lastPendingPublishTime > 100) {
       publishState();
       pendingStatePublish = false;
       lastPendingPublishTime = now;
@@ -1321,7 +1322,7 @@ void loop() {
       int litLeds = isLampOn ? numLeds : 0;
       if (inTransition) {
         unsigned long elapsed = millis() - transitionStartTime;
-        float progress = (float)elapsed / 1000.0f; // 1 seconde de transition totale
+        float progress = (float)elapsed / 250.0f; // 250 ms de transition rapide
         if (progress >= 1.0f) {
           inTransition = false;
         } else {
