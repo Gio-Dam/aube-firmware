@@ -79,8 +79,8 @@ uint32_t getColorForProgress(float progress, uint32_t* colors, int count) {
   float scaled = progress * (count - 1);
   int index = (int)scaled;
   float fraction = scaled - index;
-  uint8_t r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
-  uint8_t r2 = (colors[index+1] >> 16) & 0xFF, g2 = (colors[index+1] >> 8) & 0xFF, b2 = colors[index+1] & 0xFF;
+  int r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
+  int r2 = (colors[index+1] >> 16) & 0xFF, g2 = (colors[index+1] >> 8) & 0xFF, b2 = colors[index+1] & 0xFF;
   return strip.Color(r1 + (r2-r1)*fraction, g1 + (g2-g1)*fraction, b1 + (b2-b1)*fraction);
 }
 
@@ -109,8 +109,8 @@ uint32_t getWrappedColorForProgress(float progress, uint32_t* colors, int count)
   int index = (int)scaled;
   float fraction = scaled - index;
   int next = (index + 1) % count;
-  uint8_t r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
-  uint8_t r2 = (colors[next] >> 16) & 0xFF, g2 = (colors[next] >> 8) & 0xFF, b2 = colors[next] & 0xFF;
+  int r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
+  int r2 = (colors[next] >> 16) & 0xFF, g2 = (colors[next] >> 8) & 0xFF, b2 = colors[next] & 0xFF;
   return strip.Color(r1 + (r2-r1)*fraction, g1 + (g2-g1)*fraction, b1 + (b2-b1)*fraction);
 }
 
@@ -152,11 +152,12 @@ void handleSpotifySync() {
 // ── OTA ───────────────────────────────────────────────────────────────────────
 
 void checkForUpdates() {
+  static int lastPercent = -1;
+  lastPercent = -1;  // reset at start so retries work correctly
   for (int i = 0; i < 3; i++) {
     strip.fill(strip.Color(255, 100, 0)); strip.show(); delay(300);
     strip.clear(); strip.show(); delay(300);
   }
-  static int lastPercent = -1;
   OtaManager::checkForUpdates(
     chipId, FIRMWARE_VERSION, API_BASE_URL,
     [](const String& msg) { MqttManager::log(msg); },
@@ -172,7 +173,6 @@ void checkForUpdates() {
       }
     }
   );
-  lastPercent = -1;
 }
 
 // ── Setup ─────────────────────────────────────────────────────────────────────
@@ -316,8 +316,8 @@ void loop() {
 
       // Deferred command (startTime sync)
       if (state.hasPendingCommand) {
-        struct timeval tv; gettimeofday(&tv, NULL);
-        int64_t nowMs = (int64_t)tv.tv_sec * 1000LL + (int64_t)tv.tv_usec / 1000LL;
+        struct timeval tvDeferred; gettimeofday(&tvDeferred, NULL);
+        int64_t nowMs = (int64_t)tvDeferred.tv_sec * 1000LL + (int64_t)tvDeferred.tv_usec / 1000LL;
         if (nowMs >= state.pendingStartTimeMs) MqttManager::applyPendingCommand();
       }
 
