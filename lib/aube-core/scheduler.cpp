@@ -104,15 +104,6 @@ void check(LampState& state,
     state.isLiveMode = true;
     state.isLampOn = true;
     onStateChange();
-  } else {
-    int sleepTotal = today.sleepHour * 60 + today.sleepMinute;
-    int otSleepTotal = oneTime.sleepHour * 60 + oneTime.sleepMinute;
-    bool isExtinctionTime = (oneTime.activeSleep && currentTotalMinutes == otSleepTotal) ||
-                            (!oneTime.activeSleep && currentTotalMinutes == sleepTotal);
-    if (isExtinctionTime && state.isLampOn && !state.userHasManualControl) {
-      state.isLampOn = false;
-      onStateChange();
-    }
   }
 
   s_lastTriggeredMinute = currentTotalMinutes;
