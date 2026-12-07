@@ -35,7 +35,7 @@ void checkForUpdates(const String& deviceId,
   JsonDocument doc;
   deserializeJson(doc, payload);
 
-  if (doc["updateAvailable"] != true || !doc["downloadUrl"].is<String>()) {
+  if (doc["updateAvailable"].as<bool>() != true || !doc["downloadUrl"].is<String>()) {
     log("Aucune mise à jour disponible.");
     return;
   }

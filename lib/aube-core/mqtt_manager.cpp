@@ -58,10 +58,10 @@ static void applyLiveDoc(const JsonDocument& doc) {
   if (doc["effectSpeed"].is<int>())            st.effectSpeed = doc["effectSpeed"];
   if (doc["useDefaultEffectColors"].is<bool>()) st.useDefaultEffectColors = doc["useDefaultEffectColors"];
 
-  if (doc["effectColors"].is<JsonArray>()) {
-    JsonArray arr = doc["effectColors"].as<JsonArray>();
+  if (doc["effectColors"].is<JsonArrayConst>()) {
+    JsonArrayConst arr = doc["effectColors"].as<JsonArrayConst>();
     st.numEffectColors = 0;
-    for (JsonVariant v : arr) {
+    for (JsonVariantConst v : arr) {
       if (st.numEffectColors < 10) {
         String hex = v.as<String>();
         if (hex.startsWith("#")) st.effectColors[st.numEffectColors++] = strtol(&hex[1], NULL, 16);
