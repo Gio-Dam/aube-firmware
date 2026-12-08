@@ -397,18 +397,25 @@ void loop() {
       } else if (state.isLiveMode || inTransition) {
         strip.setBrightness(state.globalBrightness);
 
+        // Temps écoulé depuis le début de l'effet (synchronisé via UTC si disponible)
+        struct timeval tvEff; gettimeofday(&tvEff, NULL);
+        int64_t nowUtcMs = (int64_t)tvEff.tv_sec * 1000LL + (int64_t)tvEff.tv_usec / 1000LL;
+        unsigned long effectMs = (state.effectOriginMs > 0 && nowUtcMs > state.effectOriginMs)
+          ? (unsigned long)(nowUtcMs - state.effectOriginMs)
+          : millis();
+
         static uint16_t rainbowHue = 0;
         float speedMult = state.effectSpeed > 0 ? (state.effectSpeed / 50.0f) : 0.01f;
 
         if (state.currentEffect == "static") {
           strip.fill(strip.Color(state.currentR, state.currentG, state.currentB));
         } else if (state.currentEffect == "breathe") {
-          float val = (exp(sin(millis() / (1000.0 / speedMult))) - 0.36787944) / 2.35040238;
+          float val = (exp(sin(effectMs / (1000.0 / speedMult))) - 0.36787944) / 2.35040238;
           strip.fill(strip.Color(val * state.currentR, val * state.currentG, val * state.currentB));
         } else if (state.currentEffect == "pulse") {
-          float val = (sin(millis() / (500.0 / speedMult)) + 1.0) / 2.0;
+          float val = (sin(effectMs / (500.0 / speedMult)) + 1.0) / 2.0;
           if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
-            float p = (sin(millis() / (1000.0 / speedMult)) + 1.0) / 2.0;
+            float p = (sin(effectMs / (1000.0 / speedMult)) + 1.0) / 2.0;
             uint32_t c = getWrappedColorForProgress(p, state.effectColors, state.numEffectColors);
             strip.fill(strip.Color((c>>16)&0xFF, (c>>8)&0xFF, c&0xFF));
           } else {
@@ -416,9 +423,9 @@ void loop() {
           }
         } else if (state.currentEffect == "wave") {
           for (int i = 0; i < numLeds; i++) {
-            float wave = (sin((i * 0.3) + (millis() / (300.0 / speedMult))) + 1.0) / 2.0;
+            float wave = (sin((i * 0.3) + (effectMs / (300.0 / speedMult))) + 1.0) / 2.0;
             if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
-              float p = (millis() * speedMult) / 2000.0;
+              float p = (effectMs * speedMult) / 2000.0;
               uint32_t c = getWrappedColorForProgress(p + (i / 10.0), state.effectColors, state.numEffectColors);
               strip.setPixelColor(i, strip.Color(((c>>16)&0xFF)*wave, ((c>>8)&0xFF)*wave, (c&0xFF)*wave));
             } else {
@@ -430,7 +437,7 @@ void loop() {
           rainbowHue += (uint16_t)(256 * speedMult);
         } else if (state.currentEffect == "rainbow") {
           if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
-            float p = (millis() * speedMult) / 5000.0;
+            float p = (effectMs * speedMult) / 5000.0;
             for (int i = 0; i < numLeds; i++)
               strip.setPixelColor(i, getWrappedColorForProgress(p + (i / (float)numLeds), state.effectColors, state.numEffectColors));
           } else {
@@ -439,18 +446,13 @@ void loop() {
             rainbowHue += (uint16_t)(256 * speedMult);
           }
         } else if (state.currentEffect == "chase") {
-          static int chaseStep = 0;
-          static unsigned long lastChase = 0;
-          if (millis() - lastChase > (50 / speedMult)) {
-            lastChase = millis();
-            strip.clear();
-            for (int i = chaseStep; i < numLeds; i += 3) {
-              if (!state.useDefaultEffectColors && state.numEffectColors > 0)
-                strip.setPixelColor(i, getWrappedColorForProgress((millis()*speedMult)/2000.0, state.effectColors, state.numEffectColors));
-              else
-                strip.setPixelColor(i, strip.Color(state.currentR, state.currentG, state.currentB));
-            }
-            chaseStep = (chaseStep + 1) % 3;
+          int chaseStep = (int)((effectMs / (50.0 / speedMult))) % 3;
+          strip.clear();
+          for (int i = chaseStep; i < numLeds; i += 3) {
+            if (!state.useDefaultEffectColors && state.numEffectColors > 0)
+              strip.setPixelColor(i, getWrappedColorForProgress((effectMs * speedMult) / 2000.0, state.effectColors, state.numEffectColors));
+            else
+              strip.setPixelColor(i, strip.Color(state.currentR, state.currentG, state.currentB));
           }
         } else if (state.currentEffect == "sparkle") {
           for (int i = 0; i < numLeds; i++)
@@ -472,18 +474,13 @@ void loop() {
             ));
           }
         } else if (state.currentEffect == "meteor") {
-          static int meteorPos = 0;
-          static unsigned long lastMeteor = 0;
-          if (millis() - lastMeteor > (50 / speedMult)) {
-            lastMeteor = millis();
-            if (++meteorPos >= numLeds + 15) meteorPos = 0;
-          }
+          int meteorPos = (int)((effectMs / (50.0 / speedMult))) % (numLeds + 15);
           for (int i = 0; i < numLeds; i++) {
             int distance = meteorPos - i;
             if (distance >= 0 && distance < 10) {
               float intensity = pow(1.0f - (distance / 10.0f), 3.0f);
               if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
-                uint32_t c = getWrappedColorForProgress((millis()*speedMult)/2000.0, state.effectColors, state.numEffectColors);
+                uint32_t c = getWrappedColorForProgress((effectMs * speedMult) / 2000.0, state.effectColors, state.numEffectColors);
                 strip.setPixelColor(i, strip.Color(((c>>16)&0xFF)*intensity, ((c>>8)&0xFF)*intensity, (c&0xFF)*intensity));
               } else {
                 strip.setPixelColor(i, strip.Color(state.currentR*intensity, state.currentG*intensity, state.currentB*intensity));
@@ -492,7 +489,7 @@ void loop() {
           }
         } else if (state.currentEffect == "lighthouse") {
           strip.clear();
-          float p = (millis() * speedMult) / 2000.0;
+          float p = (effectMs * speedMult) / 2000.0;
           int wrapOffset = (int)(p * LEDS_PER_WRAP) % LEDS_PER_WRAP;
           for (int i = 0; i < numLeds; i++) {
             if (i % LEDS_PER_WRAP == wrapOffset) {
@@ -504,7 +501,7 @@ void loop() {
           }
         } else if (state.currentEffect == "barber_pole") {
           strip.clear();
-          float p = (millis() * speedMult) / 2000.0;
+          float p = (effectMs * speedMult) / 2000.0;
           int offset = (int)(p * numLeds);
           for (int i = 0; i < numLeds; i++) {
             int spiralIndex = (i + offset) % (LEDS_PER_WRAP * 2);
@@ -520,7 +517,7 @@ void loop() {
           for (int i = 0; i < numLeds; i++) {
             int col = i % LEDS_PER_WRAP, row = i / LEDS_PER_WRAP;
             float speed = 1.0 + col * 0.2;
-            float dropPos = fmod((millis() * speedMult * speed / 500.0) + col * 5.3, totalRows + 4.0);
+            float dropPos = fmod((effectMs * speedMult * speed / 500.0) + col * 5.3, totalRows + 4.0);
             float distance = dropPos - (totalRows - row);
             if (distance >= 0 && distance < 4) {
               float intensity = pow(1.0f - distance/4.0f, 2.0f);
@@ -534,7 +531,7 @@ void loop() {
           }
         } else if (state.currentEffect == "dna") {
           strip.clear();
-          float p = (millis() * speedMult) / 2000.0;
+          float p = (effectMs * speedMult) / 2000.0;
           int o1 = (int)(p * LEDS_PER_WRAP) % LEDS_PER_WRAP;
           int o2 = (o1 + LEDS_PER_WRAP/2) % LEDS_PER_WRAP;
           for (int i = 0; i < numLeds; i++) {
@@ -545,18 +542,18 @@ void loop() {
                 ? state.effectColors[1] : strip.Color(255, 255, 255));
           }
         } else if (state.currentEffect == "strobe") {
-          (((millis() * (int)speedMult) / 100) % 2 == 0)
+          (((effectMs * (int)speedMult) / 100) % 2 == 0)
             ? strip.fill(strip.Color(state.currentR, state.currentG, state.currentB))
             : strip.clear();
         } else if (state.currentEffect == "police") {
-          int cycle = ((millis() * (int)speedMult) / 200) % 2;
+          int cycle = ((effectMs * (int)speedMult) / 200) % 2;
           for (int i = 0; i < numLeds; i++)
             strip.setPixelColor(i, i < numLeds/2
               ? (cycle == 0 ? strip.Color(255,0,0) : strip.Color(0,0,0))
               : (cycle == 1 ? strip.Color(0,0,255) : strip.Color(0,0,0)));
         } else if (state.currentEffect == "scanner") {
           strip.clear();
-          float p = (sin(millis() / (500.0 / speedMult)) + 1.0) / 2.0;
+          float p = (sin(effectMs / (500.0 / speedMult)) + 1.0) / 2.0;
           int pos = p * (numLeds - 1);
           strip.setPixelColor(pos, strip.Color(state.currentR, state.currentG, state.currentB));
           if (pos > 0) strip.setPixelColor(pos-1, strip.Color(state.currentR/4, state.currentG/4, state.currentB/4));

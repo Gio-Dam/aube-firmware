@@ -67,4 +67,6 @@ struct LampState {
 
   bool pendingStatePublish = false;
   unsigned long lastPendingPublishTime = 0;
+
+  int64_t effectOriginMs = 0;  // UTC ms quand l'effet a commencé (pour sync groupe)
 };

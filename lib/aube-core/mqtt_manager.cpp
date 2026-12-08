@@ -109,6 +109,11 @@ static void applyLiveDoc(const JsonDocument& doc) {
     String hex = doc["timerEndColor"].as<String>();
     if (hex.startsWith("#") && hex.length() == 7) st.timerEndColor = strtol(&hex[1], NULL, 16);
   } else { st.timerEndColor = 0; }
+
+  // Ancrer la phase de l'effet sur l'heure UTC actuelle
+  struct timeval tvOrigin;
+  gettimeofday(&tvOrigin, NULL);
+  st.effectOriginMs = (int64_t)tvOrigin.tv_sec * 1000LL + (int64_t)tvOrigin.tv_usec / 1000LL;
 }
 
 // --- MQTT Callback ---
@@ -356,6 +361,8 @@ void applyPendingCommand() {
   JsonDocument doc;
   if (deserializeJson(doc, s_state->pendingPayload)) return;
   applyLiveDoc(doc);
+  // La commande a été appliquée exactement à pendingStartTimeMs → utiliser ce timestamp comme origine
+  s_state->effectOriginMs = s_state->pendingStartTimeMs;
   s_state->hasPendingCommand = false;
   s_state->pendingPayload = "";
   s_state->pendingStatePublish = true;
