@@ -278,7 +278,20 @@ void setup(const Config& cfg, const String& chipId,
 }
 
 void maintain() {
-  if (s_client.connected()) return;
+  if (s_client.connected()) {
+    // Heartbeat toutes les 5 min pour permettre la détection de déconnexion côté serveur
+    static unsigned long s_lastHeartbeat = 0;
+    unsigned long now = millis();
+    if (now - s_lastHeartbeat >= 300000UL) {
+      s_lastHeartbeat = now;
+      JsonDocument doc;
+      doc["status"] = "online";
+      String out;
+      serializeJson(doc, out);
+      s_client.publish(s_topicStatus.c_str(), out.c_str(), true);
+    }
+    return;
+  }
   unsigned long now = millis();
   if (now - s_lastReconnectAttempt < 5000) return;
   s_lastReconnectAttempt = now;
