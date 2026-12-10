@@ -1,0 +1,530 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <Adafruit_NeoPixel.h>
+#include <time.h>
+
+#include "aube_types.h"
+#include "nvs_manager.h"
+#include "wifi_manager.h"
+#include "ota_manager.h"
+#include "scheduler.h"
+#include "mqtt_manager.h"
+
+// ── Hardware constants ───────────────────────────────────────────────────────
+#define HARDWARE_MODEL   "c8-strip"
+#define FIRMWARE_VERSION "v0.1.0"
+#define API_BASE_URL     "https://iot.comm-unic8.fr"
+#define PIN              16
+
+// ── Capabilities ─────────────────────────────────────────────────────────────
+const char* SUPPORTED_EFFECTS[] = {
+  "static", "breathe", "pulse", "wave", "color_cycle", "rainbow",
+  "chase", "sparkle", "fire", "meteor", "strobe", "police",
+  "scanner", "twinkle", "timer", "nightlight", "sunrise", "sunset"
+};
+const int NUM_SUPPORTED_EFFECTS = sizeof(SUPPORTED_EFFECTS) / sizeof(SUPPORTED_EFFECTS[0]);
+
+// ── MQTT config ───────────────────────────────────────────────────────────────
+const MqttManager::Config MQTT_CFG = {
+  "76.13.43.190", 1883, "lampe_user", "56nq2fd4ntt2yw9g", 1024
+};
+
+// ── State ─────────────────────────────────────────────────────────────────────
+LampState      state;
+DayConfig      weeklySchedules[7];
+OneTimeSchedule oneTimeConfig = { false, 7, 0, 30, false, 22, 0, 30 };
+String         exceptions[10];
+int            numExceptions = 0;
+GroupConfig    groupConfig;
+uint16_t       numLeds = 60;
+String         chipId;
+String         claimToken;
+
+// ── LED strip ─────────────────────────────────────────────────────────────────
+Adafruit_NeoPixel strip(1, PIN, NEO_GRB + NEO_KHZ800);
+
+// ── Color palettes ────────────────────────────────────────────────────────────
+const uint32_t wakeUpColors[7] = {
+  0x000000, 0x08081A, 0x2B164D, 0x8B2252, 0xFF4040, 0xFF7F00, 0xFFE4B5
+};
+const uint32_t sleepColors[7] = {
+  0xFFF1E0, 0xFFB90F, 0xFF6103, 0xB22222, 0x191970, 0x000022, 0x000000
+};
+
+// ── WiFi state ────────────────────────────────────────────────────────────────
+bool          wifiProvisioned = false;
+int           wifiFailedAttempts = 0;
+unsigned long lastWifiReconnectAttempt = 0;
+unsigned long lastUpdate = 0;
+bool          isTimeInitialized = false;
+
+// ── Forward declarations ──────────────────────────────────────────────────────
+void checkForUpdates();
+
+// ── LED helpers ───────────────────────────────────────────────────────────────
+
+void pulseOrange() {
+  float val = (sin(millis() / 500.0) + 1.0) / 2.0;
+  strip.fill(strip.Color((uint8_t)(val * 255), (uint8_t)(val * 100), 0));
+  strip.show();
+}
+
+uint32_t getColorForProgress(float progress, uint32_t* colors, int count) {
+  if (count == 0) return strip.Color(0, 0, 0);
+  if (count == 1) return colors[0];
+  if (progress <= 0.0f) return colors[0];
+  if (progress >= 1.0f) return colors[count - 1];
+  float scaled = progress * (count - 1);
+  int index = (int)scaled;
+  float fraction = scaled - index;
+  int r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
+  int r2 = (colors[index+1] >> 16) & 0xFF, g2 = (colors[index+1] >> 8) & 0xFF, b2 = colors[index+1] & 0xFF;
+  return strip.Color(r1 + (r2-r1)*fraction, g1 + (g2-g1)*fraction, b1 + (b2-b1)*fraction);
+}
+
+uint32_t getSmoothColorForProgress(float progress, const uint32_t* colors, int count, float brightnessScale) {
+  if (count == 0) return strip.Color(0, 0, 0);
+  if (progress <= 0.0f) progress = 0.0f;
+  if (progress >= 1.0f) progress = 0.99999f;
+  float scaled = progress * (count - 1);
+  int index = (int)scaled;
+  float fraction = scaled - index;
+  float r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
+  float r2 = (colors[index+1] >> 16) & 0xFF, g2 = (colors[index+1] >> 8) & 0xFF, b2 = colors[index+1] & 0xFF;
+  return strip.Color(
+    (uint8_t)((r1 + (r2-r1)*fraction) * brightnessScale),
+    (uint8_t)((g1 + (g2-g1)*fraction) * brightnessScale),
+    (uint8_t)((b1 + (b2-b1)*fraction) * brightnessScale)
+  );
+}
+
+uint32_t getWrappedColorForProgress(float progress, uint32_t* colors, int count) {
+  if (count == 0) return strip.Color(0, 0, 0);
+  if (count == 1) return colors[0];
+  progress = progress - (long)progress;
+  if (progress < 0) progress += 1.0;
+  float scaled = progress * count;
+  int index = (int)scaled;
+  float fraction = scaled - index;
+  int next = (index + 1) % count;
+  int r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
+  int r2 = (colors[next] >> 16) & 0xFF, g2 = (colors[next] >> 8) & 0xFF, b2 = colors[next] & 0xFF;
+  return strip.Color(r1 + (r2-r1)*fraction, g1 + (g2-g1)*fraction, b1 + (b2-b1)*fraction);
+}
+
+// ── Spotify sync ──────────────────────────────────────────────────────────────
+
+void handleSpotifySync() {
+  if (!state.isSpotifySyncActive) return;
+  struct timeval tv_now;
+  gettimeofday(&tv_now, NULL);
+  int64_t currentMs = (int64_t)tv_now.tv_sec * 1000L + (int64_t)tv_now.tv_usec / 1000L;
+  if (state.currentSpotifyBeatIndex < state.spotifyBeatsCount) {
+    int64_t nextBeatMs = state.spotifyBeats[state.currentSpotifyBeatIndex];
+    int64_t diff = currentMs - nextBeatMs;
+    int brightness = 10;
+    if (diff < -100) {
+      if (state.currentSpotifyBeatIndex > 0) {
+        int64_t prevDiff = currentMs - state.spotifyBeats[state.currentSpotifyBeatIndex - 1];
+        if (prevDiff > 0 && prevDiff < 400) brightness = map(prevDiff, 0, 400, state.globalBrightness, 10);
+      }
+    } else if (diff >= -100 && diff <= 0) {
+      brightness = map(diff, -100, 0, 10, state.globalBrightness);
+    } else if (diff > 0 && diff < 400) {
+      brightness = map(diff, 0, 400, state.globalBrightness, 10);
+    } else if (diff >= 400) {
+      state.currentSpotifyBeatIndex++;
+      brightness = 10;
+    }
+    brightness = constrain(brightness, 10, state.globalBrightness);
+    strip.setBrightness(brightness);
+    for (int i = 0; i < numLeds; i++)
+      strip.setPixelColor(i, strip.Color(state.currentR, state.currentG, state.currentB));
+    strip.show();
+  } else {
+    strip.setBrightness(10);
+    strip.show();
+  }
+}
+
+// ── OTA ───────────────────────────────────────────────────────────────────────
+
+void checkForUpdates() {
+  static int lastPercent = -1;
+  lastPercent = -1;
+  for (int i = 0; i < 3; i++) {
+    strip.fill(strip.Color(255, 100, 0)); strip.show(); delay(300);
+    strip.clear(); strip.show(); delay(300);
+  }
+  OtaManager::checkForUpdates(
+    chipId, FIRMWARE_VERSION, API_BASE_URL,
+    [](const String& msg) { MqttManager::log(msg); },
+    [](int progress, int total) {
+      int percent = (progress * 100) / total;
+      int ledsToLight = (percent * numLeds) / 100;
+      strip.clear();
+      for (int i = 0; i < ledsToLight; i++) strip.setPixelColor(i, strip.Color(255, 0, 0));
+      strip.show();
+      if (percent != lastPercent && percent % 5 == 0) {
+        lastPercent = percent;
+        MqttManager::publishOtaProgress(percent);
+      }
+    }
+  );
+}
+
+// ── Setup ─────────────────────────────────────────────────────────────────────
+
+void setup() {
+  Serial.begin(115200);
+
+  uint64_t mac = ESP.getEfuseMac();
+  char buf[18];
+  snprintf(buf, sizeof(buf), "%04X%08X", (uint16_t)(mac >> 32), (uint32_t)mac);
+  chipId = String(buf);
+
+  numLeds = NvsManager::loadNumLeds(60);
+  NvsManager::loadSchedules(weeklySchedules, 7);
+  NvsManager::loadExceptions(exceptions, numExceptions, 10);
+  NvsManager::loadGroups(groupConfig.groups, groupConfig.numGroups, 10);
+
+  strip.updateLength(numLeds);
+  strip.begin();
+  strip.clear();
+  strip.show();
+
+  Serial.println("\n==========================================");
+  Serial.println("CHIP ID     : " + chipId);
+  Serial.println("MODEL       : " + String(HARDWARE_MODEL));
+  Serial.println("VERSION     : " + String(FIRMWARE_VERSION));
+  Serial.println("API_BASE_URL: " + String(API_BASE_URL));
+  Serial.println("==========================================\n");
+
+  String ssid, pass;
+  NvsManager::loadWifi(ssid, pass, claimToken);
+
+  MqttManager::setup(
+    MQTT_CFG, chipId, FIRMWARE_VERSION, HARDWARE_MODEL, claimToken,
+    state, weeklySchedules, oneTimeConfig,
+    exceptions, numExceptions,
+    numLeds, groupConfig,
+    SUPPORTED_EFFECTS, NUM_SUPPORTED_EFFECTS,
+    []() { checkForUpdates(); },
+    []() { delay(500); ESP.restart(); },
+    []() { NvsManager::clearWifi(); delay(500); ESP.restart(); }
+  );
+
+  WifiManager::APConfig apCfg = { chipId, API_BASE_URL, claimToken };
+  auto onSaved = [](const String& s, const String& p, const String& t) {
+    NvsManager::saveWifi(s, p, t);
+  };
+
+  if (ssid.length() > 0) {
+    wifiProvisioned = WifiManager::connect(ssid, pass, []() { pulseOrange(); delay(20); });
+    strip.clear(); strip.show();
+    if (!wifiProvisioned) {
+      WifiManager::startAP(apCfg, onSaved);
+    } else {
+      checkForUpdates();
+      Scheduler::setup();
+      isTimeInitialized = true;
+    }
+  } else {
+    WifiManager::startAP(apCfg, onSaved);
+  }
+}
+
+// ── Loop ──────────────────────────────────────────────────────────────────────
+
+void loop() {
+  // ── Mode AP (blue blink = not connected) ──
+  if (WifiManager::isInAPMode()) {
+    WifiManager::handleClient();
+    unsigned long now = millis();
+    if (now - lastUpdate > 500) {
+      lastUpdate = now;
+      static bool ledState = false;
+      ledState ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
+      strip.show();
+      ledState = !ledState;
+    }
+    return;
+  }
+
+  // ── WiFi maintenance ──
+  if (wifiProvisioned && WiFi.status() != WL_CONNECTED) {
+    WifiManager::handleDisconnection(
+      wifiProvisioned, wifiFailedAttempts, 6, lastWifiReconnectAttempt,
+      []() { pulseOrange(); },
+      []() {
+        WiFi.disconnect();
+        strip.clear(); strip.show();
+        WifiManager::APConfig apCfg = { chipId, API_BASE_URL, claimToken };
+        WifiManager::startAP(apCfg, [](const String& s, const String& p, const String& t) {
+          NvsManager::saveWifi(s, p, t);
+        });
+      }
+    );
+    return;
+  }
+
+  if (wifiProvisioned && wifiFailedAttempts > 0 && WiFi.status() == WL_CONNECTED) {
+    wifiFailedAttempts = 0;
+    strip.clear(); strip.show();
+    checkForUpdates();
+  }
+
+  // ── MQTT + Scheduler ──
+  MqttManager::maintain();
+  if (isTimeInitialized) Scheduler::update();
+
+  unsigned long now = millis();
+
+  if (state.pendingStatePublish && now - state.lastPendingPublishTime > 100) {
+    MqttManager::publishState();
+    state.pendingStatePublish = false;
+    state.lastPendingPublishTime = now;
+  }
+
+  if (MqttManager::isConnected()) MqttManager::processLoop();
+
+  if (now - lastUpdate > 20) {
+    lastUpdate = now;
+
+    if (wifiProvisioned && WiFi.status() == WL_CONNECTED) {
+      if (isTimeInitialized) {
+        Scheduler::check(state, weeklySchedules, oneTimeConfig, exceptions, numExceptions,
+                         []() { MqttManager::publishState(); });
+
+        static int lastOtaMinute = -1;
+        struct timeval tv; gettimeofday(&tv, NULL);
+        struct tm timeinfo;
+        localtime_r(&tv.tv_sec, &timeinfo);
+        int totalMin = timeinfo.tm_hour * 60 + timeinfo.tm_min;
+        if (timeinfo.tm_hour == 12 && timeinfo.tm_min == 0 && lastOtaMinute != totalMin) {
+          lastOtaMinute = totalMin;
+          checkForUpdates();
+        }
+      }
+
+      if (state.hasPendingCommand) {
+        struct timeval tvDeferred; gettimeofday(&tvDeferred, NULL);
+        int64_t nowMs = (int64_t)tvDeferred.tv_sec * 1000LL + (int64_t)tvDeferred.tv_usec / 1000LL;
+        if (nowMs >= state.pendingStartTimeMs) MqttManager::applyPendingCommand();
+      }
+
+      static uint16_t lastNumLeds = numLeds;
+      if (numLeds != lastNumLeds) {
+        strip.updateLength(numLeds);
+        lastNumLeds = numLeds;
+      }
+
+      auto smoothStep = [](uint8_t& cur, uint8_t target) {
+        if (cur == target) return;
+        int diff = target - cur;
+        int step = diff * 0.1;
+        if (step == 0) step = diff > 0 ? 1 : -1;
+        cur += step;
+      };
+      smoothStep(state.currentR, state.targetR);
+      smoothStep(state.currentG, state.targetG);
+      smoothStep(state.currentB, state.targetB);
+
+      if (state.isSpotifySyncActive) { handleSpotifySync(); return; }
+
+      if (state.isLiveMode && state.isTimerActive && state.isLampOn) {
+        if (millis() - state.liveTimerStart >= state.activeTimerDuration) {
+          if (state.timerEndEffect != "") {
+            state.currentEffect = state.timerEndEffect;
+            state.targetR = state.timerEndColor >> 16;
+            state.targetG = (state.timerEndColor >> 8) & 0xFF;
+            state.targetB = state.timerEndColor & 0xFF;
+            state.isTimerActive = false;
+            MqttManager::publishState();
+          } else if (state.currentEffect == "timer") {
+            state.currentEffect = "strobe";
+            state.effectSpeed = 150;
+            state.isTimerActive = false;
+            state.timerFinished = true;
+            state.timerFinishStart = millis();
+          } else {
+            state.isLampOn = false;
+            state.isTimerActive = false;
+            state.userHasManualControl = false;
+            MqttManager::publishState();
+          }
+        }
+      }
+
+      if (state.isLiveMode && state.timerFinished) {
+        if (millis() - state.timerFinishStart >= 10000) {
+          state.isLampOn = false;
+          state.timerFinished = false;
+          state.userHasManualControl = false;
+          MqttManager::publishState();
+        }
+      }
+
+      static bool wasLampOn = false;
+      static unsigned long transitionStart = 0;
+      static bool inTransition = false;
+      if (state.isLampOn != wasLampOn) {
+        inTransition = true;
+        transitionStart = millis();
+        wasLampOn = state.isLampOn;
+      }
+      int litLeds = state.isLampOn ? numLeds : 0;
+      if (inTransition) {
+        float progress = (float)(millis() - transitionStart) / 250.0f;
+        if (progress >= 1.0f) inTransition = false;
+        else litLeds = state.isLampOn ? (progress * numLeds) : ((1.0f - progress) * numLeds);
+      }
+
+      if (litLeds == 0 && !state.isLampOn && !inTransition) {
+        strip.clear(); strip.show();
+      } else if (state.isLiveMode || inTransition) {
+        strip.setBrightness(state.globalBrightness);
+
+        struct timeval tvEff; gettimeofday(&tvEff, NULL);
+        int64_t nowUtcMs = (int64_t)tvEff.tv_sec * 1000LL + (int64_t)tvEff.tv_usec / 1000LL;
+        unsigned long effectMs = (state.effectOriginMs > 0 && nowUtcMs > state.effectOriginMs)
+          ? (unsigned long)(nowUtcMs - state.effectOriginMs)
+          : millis();
+
+        static uint16_t rainbowHue = 0;
+        float speedMult = state.effectSpeed > 0 ? (state.effectSpeed / 50.0f) : 0.01f;
+
+        if (state.currentEffect == "static") {
+          strip.fill(strip.Color(state.currentR, state.currentG, state.currentB));
+        } else if (state.currentEffect == "breathe") {
+          float val = (exp(sin(effectMs / (1000.0 / speedMult))) - 0.36787944) / 2.35040238;
+          strip.fill(strip.Color(val * state.currentR, val * state.currentG, val * state.currentB));
+        } else if (state.currentEffect == "pulse") {
+          float val = (sin(effectMs / (500.0 / speedMult)) + 1.0) / 2.0;
+          if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
+            float p = (sin(effectMs / (1000.0 / speedMult)) + 1.0) / 2.0;
+            uint32_t c = getWrappedColorForProgress(p, state.effectColors, state.numEffectColors);
+            strip.fill(strip.Color((c>>16)&0xFF, (c>>8)&0xFF, c&0xFF));
+          } else {
+            strip.fill(strip.Color(val*state.currentR, val*state.currentG, val*state.currentB));
+          }
+        } else if (state.currentEffect == "wave") {
+          for (int i = 0; i < numLeds; i++) {
+            float wave = (sin((i * 0.3) + (effectMs / (300.0 / speedMult))) + 1.0) / 2.0;
+            if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
+              float p = (effectMs * speedMult) / 2000.0;
+              uint32_t c = getWrappedColorForProgress(p + (i / 10.0), state.effectColors, state.numEffectColors);
+              strip.setPixelColor(i, strip.Color(((c>>16)&0xFF)*wave, ((c>>8)&0xFF)*wave, (c&0xFF)*wave));
+            } else {
+              strip.setPixelColor(i, strip.Color(state.currentR*wave, state.currentG*wave, state.currentB*wave));
+            }
+          }
+        } else if (state.currentEffect == "color_cycle") {
+          strip.fill(strip.gamma32(strip.ColorHSV(rainbowHue)));
+          rainbowHue += (uint16_t)(256 * speedMult);
+        } else if (state.currentEffect == "rainbow") {
+          if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
+            float p = (effectMs * speedMult) / 5000.0;
+            for (int i = 0; i < numLeds; i++)
+              strip.setPixelColor(i, getWrappedColorForProgress(p + (i / (float)numLeds), state.effectColors, state.numEffectColors));
+          } else {
+            for (int i = 0; i < numLeds; i++)
+              strip.setPixelColor(i, strip.gamma32(strip.ColorHSV(rainbowHue + (i * 65536L / numLeds))));
+            rainbowHue += (uint16_t)(256 * speedMult);
+          }
+        } else if (state.currentEffect == "chase") {
+          int chaseStep = (int)((effectMs / (50.0 / speedMult))) % 3;
+          strip.clear();
+          for (int i = chaseStep; i < numLeds; i += 3) {
+            if (!state.useDefaultEffectColors && state.numEffectColors > 0)
+              strip.setPixelColor(i, getWrappedColorForProgress((effectMs * speedMult) / 2000.0, state.effectColors, state.numEffectColors));
+            else
+              strip.setPixelColor(i, strip.Color(state.currentR, state.currentG, state.currentB));
+          }
+        } else if (state.currentEffect == "sparkle") {
+          for (int i = 0; i < numLeds; i++)
+            strip.setPixelColor(i, strip.Color(state.currentR/2, state.currentG/2, state.currentB/2));
+          if (random(100) < (50 * speedMult)) {
+            int pixel = random(numLeds);
+            if (!state.useDefaultEffectColors && state.numEffectColors > 0)
+              strip.setPixelColor(pixel, getWrappedColorForProgress(random(100)/100.0, state.effectColors, state.numEffectColors));
+            else
+              strip.setPixelColor(pixel, strip.Color(255, 255, 255));
+          }
+        } else if (state.currentEffect == "fire") {
+          for (int i = 0; i < numLeds; i++) {
+            int flicker = random(0, 50 * speedMult);
+            strip.setPixelColor(i, strip.Color(
+              max(0, state.currentR - flicker),
+              max(0, state.currentG - flicker),
+              max(0, state.currentB - flicker)
+            ));
+          }
+        } else if (state.currentEffect == "meteor") {
+          int meteorPos = (int)((effectMs / (50.0 / speedMult))) % (numLeds + 15);
+          for (int i = 0; i < numLeds; i++) {
+            int distance = meteorPos - i;
+            if (distance >= 0 && distance < 10) {
+              float intensity = pow(1.0f - (distance / 10.0f), 3.0f);
+              if (!state.useDefaultEffectColors && state.numEffectColors > 0) {
+                uint32_t c = getWrappedColorForProgress((effectMs * speedMult) / 2000.0, state.effectColors, state.numEffectColors);
+                strip.setPixelColor(i, strip.Color(((c>>16)&0xFF)*intensity, ((c>>8)&0xFF)*intensity, (c&0xFF)*intensity));
+              } else {
+                strip.setPixelColor(i, strip.Color(state.currentR*intensity, state.currentG*intensity, state.currentB*intensity));
+              }
+            } else { strip.setPixelColor(i, 0); }
+          }
+        } else if (state.currentEffect == "strobe") {
+          (((effectMs * (int)speedMult) / 100) % 2 == 0)
+            ? strip.fill(strip.Color(state.currentR, state.currentG, state.currentB))
+            : strip.clear();
+        } else if (state.currentEffect == "police") {
+          int cycle = ((effectMs * (int)speedMult) / 200) % 2;
+          for (int i = 0; i < numLeds; i++)
+            strip.setPixelColor(i, i < numLeds/2
+              ? (cycle == 0 ? strip.Color(255,0,0) : strip.Color(0,0,0))
+              : (cycle == 1 ? strip.Color(0,0,255) : strip.Color(0,0,0)));
+        } else if (state.currentEffect == "scanner") {
+          strip.clear();
+          float p = (sin(effectMs / (500.0 / speedMult)) + 1.0) / 2.0;
+          int pos = p * (numLeds - 1);
+          strip.setPixelColor(pos, strip.Color(state.currentR, state.currentG, state.currentB));
+          if (pos > 0) strip.setPixelColor(pos-1, strip.Color(state.currentR/4, state.currentG/4, state.currentB/4));
+          if (pos < numLeds-1) strip.setPixelColor(pos+1, strip.Color(state.currentR/4, state.currentG/4, state.currentB/4));
+        } else if (state.currentEffect == "twinkle") {
+          strip.fill(strip.Color(state.currentR/8, state.currentG/8, state.currentB/8));
+          int density = 3 + (int)(2 * speedMult);
+          for (int i = 0; i < density; i++)
+            strip.setPixelColor(random(numLeds), strip.Color(state.currentR, state.currentG, state.currentB));
+        } else if (state.currentEffect == "timer") {
+          float progress = state.activeTimerDuration > 0
+            ? (float)(millis() - state.liveTimerStart) / state.activeTimerDuration : 0.0f;
+          if (progress > 1.0f) progress = 1.0f;
+          int ledsToLight = progress * numLeds;
+          strip.clear();
+          for (int i = 0; i < ledsToLight; i++)
+            strip.setPixelColor(i, strip.Color(state.currentR, state.currentG, state.currentB));
+        } else if (state.currentEffect == "nightlight") {
+          strip.fill(strip.Color(state.currentR/4, state.currentG/4, state.currentB/4));
+        } else if (state.currentEffect == "sunrise") {
+          float progress = state.sunriseDurationMillis > 0
+            ? (float)(millis() - state.sunriseStartMs) / state.sunriseDurationMillis : 0.0f;
+          progress = constrain(progress, 0.0f, 1.0f);
+          float bs = pow(progress, 2.0f) * (state.globalBrightness / 255.0f);
+          strip.setBrightness(255);
+          strip.fill(getSmoothColorForProgress(progress, wakeUpColors, 7, bs));
+        } else if (state.currentEffect == "sunset") {
+          float progress = state.sunsetDurationMillis > 0
+            ? (float)(millis() - state.sunsetStartMs) / state.sunsetDurationMillis : 0.0f;
+          progress = constrain(progress, 0.0f, 1.0f);
+          float bs = pow(1.0f - progress, 2.0f) * (state.globalBrightness / 255.0f);
+          strip.setBrightness(255);
+          strip.fill(getSmoothColorForProgress(progress, sleepColors, 7, bs));
+        }
+
+        for (int i = litLeds; i < numLeds; i++) strip.setPixelColor(i, 0);
+        strip.show();
+      }
+    }
+  }
+}
