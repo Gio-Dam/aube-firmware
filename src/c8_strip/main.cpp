@@ -14,7 +14,7 @@
 #define HARDWARE_MODEL   "c8-strip"
 #define FIRMWARE_VERSION "v0.1.0"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
-#define PIN              16
+#define PIN              5
 
 // ── Capabilities ─────────────────────────────────────────────────────────────
 const char* SUPPORTED_EFFECTS[] = {
