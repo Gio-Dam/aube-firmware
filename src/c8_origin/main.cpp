@@ -69,6 +69,8 @@ unsigned long    pairingBlinkLast   = 0;
 bool             pairingBlinkOn     = false;
 String           pairingMembers[10];
 int              pairingMemberCount = 0;
+static enum PendingPairAction { PA_NONE, PA_SEARCH_REPLY, PA_CONFIRM_JOIN, PA_LEAVE_CLEANUP } s_pendingPairAction = PA_NONE;
+static String s_pendingPairGroupId;
 
 // ── Forward declarations ──────────────────────────────────────────────────────
 void checkForUpdates();
@@ -191,7 +193,6 @@ void checkForUpdates() {
 // ── Pairing ───────────────────────────────────────────────────────────────────
 
 static void onPairingMessage(const char* topic, byte* payload, unsigned int len) {
-  if (String(topic) != PAIRING_TOPIC) return;
   JsonDocument doc;
   if (deserializeJson(doc, payload, len)) return;
   String action   = doc["action"]  | "";
@@ -202,15 +203,12 @@ static void onPairingMessage(const char* topic, byte* payload, unsigned int len)
     for (int i = 0; i < pairingMemberCount; i++)
       if (pairingMembers[i] == senderId) return;
     if (pairingMemberCount < 10) pairingMembers[pairingMemberCount++] = senderId;
-    // Répondre pour que l'autre lampe nous détecte aussi
-    JsonDocument reply;
-    reply["chipId"] = chipId;
-    reply["action"] = "search";
-    String out; serializeJson(reply, out);
-    MqttManager::publishExtra(PAIRING_TOPIC, out);
+    // Queue reply — cannot call publishExtra inside MQTT callback (re-entrant)
+    s_pendingPairAction = PA_SEARCH_REPLY;
   }
 
   if (action == "confirm") {
+    if (pairingState != PAIRING_SEARCHING) return;  // guard: only act when searching
     JsonArrayConst members = doc["members"].as<JsonArrayConst>();
     bool included = false;
     for (JsonVariantConst v : members)
@@ -218,25 +216,22 @@ static void onPairingMessage(const char* topic, byte* payload, unsigned int len)
     if (!included) return;
 
     String groupId = doc["groupId"] | "";
-    GroupConfig newConfig = groupConfig;
-    bool alreadyIn = false;
-    for (int i = 0; i < newConfig.numGroups; i++)
-      if (newConfig.groups[i] == groupId) { alreadyIn = true; break; }
-    if (!alreadyIn && newConfig.numGroups < 10)
-      newConfig.groups[newConfig.numGroups++] = groupId;
-    MqttManager::updateGroupSubscriptions(newConfig);
-    groupConfig = newConfig;
-    pairingState = PAIRING_CONFIRMED;
+    // Queue group join — cannot call updateGroupSubscriptions inside MQTT callback
+    s_pendingPairGroupId = groupId;
+    s_pendingPairAction  = PA_CONFIRM_JOIN;
   }
 
   if (action == "leave") {
+    // Remove from local members list
     for (int i = 0; i < pairingMemberCount; i++) {
       if (pairingMembers[i] == senderId) {
         for (int j = i; j < pairingMemberCount - 1; j++) pairingMembers[j] = pairingMembers[j + 1];
         pairingMemberCount--;
-        return;
+        break;
       }
     }
+    // Queue group cleanup — cannot call updateGroupSubscriptions inside callback
+    s_pendingPairAction = PA_LEAVE_CLEANUP;
   }
 }
 
@@ -252,6 +247,7 @@ void startPairing() {
   doc["action"] = "search";
   String out; serializeJson(doc, out);
   MqttManager::publishExtra(PAIRING_TOPIC, out);
+  pairingBlinkLast = millis();
 }
 
 void confirmPairing() {
@@ -264,6 +260,9 @@ void confirmPairing() {
   JsonArray arr = doc["members"].to<JsonArray>();
   for (int i = 0; i < pairingMemberCount; i++) arr.add(pairingMembers[i]);
   String out; serializeJson(doc, out);
+  // Protocol assumption: only the lamp that pressed CONFIRM triggers this.
+  // If two lamps press CONFIRM simultaneously, they create two separate groups.
+  // This is acceptable for the 2-lamp use case; a consensus protocol is not warranted.
   MqttManager::publishExtra(PAIRING_TOPIC, out);
 
   GroupConfig newConfig = groupConfig;
@@ -380,6 +379,37 @@ void loop() {
   if (pairingState == PAIRING_SEARCHING) {
     MqttManager::maintain();
     if (MqttManager::isConnected()) MqttManager::processLoop();
+
+    // Process deferred pairing actions (must run after processLoop, not inside callback)
+    if (s_pendingPairAction != PA_NONE) {
+      PendingPairAction act = s_pendingPairAction;
+      s_pendingPairAction = PA_NONE;
+      if (act == PA_SEARCH_REPLY) {
+        JsonDocument reply;
+        reply["chipId"] = chipId;
+        reply["action"] = "search";
+        String out; serializeJson(reply, out);
+        MqttManager::publishExtra(PAIRING_TOPIC, out);
+      } else if (act == PA_CONFIRM_JOIN) {
+        GroupConfig newConfig = groupConfig;
+        bool alreadyIn = false;
+        for (int i = 0; i < newConfig.numGroups; i++)
+          if (newConfig.groups[i] == s_pendingPairGroupId) { alreadyIn = true; break; }
+        if (!alreadyIn && newConfig.numGroups < 10)
+          newConfig.groups[newConfig.numGroups++] = s_pendingPairGroupId;
+        MqttManager::updateGroupSubscriptions(newConfig);
+        groupConfig = newConfig;
+        pairingState = PAIRING_CONFIRMED;
+      } else if (act == PA_LEAVE_CLEANUP) {
+        GroupConfig newConfig;
+        for (int i = 0; i < groupConfig.numGroups; i++)
+          if (!groupConfig.groups[i].startsWith("ir-"))
+            newConfig.groups[newConfig.numGroups++] = groupConfig.groups[i];
+        MqttManager::updateGroupSubscriptions(newConfig);
+        groupConfig = newConfig;
+      }
+    }
+
     unsigned long nowP = millis();
     if (nowP - pairingBlinkLast >= 500) {
       pairingBlinkLast = nowP;
