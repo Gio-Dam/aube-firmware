@@ -39,4 +39,8 @@ namespace MqttManager {
   bool isConnected();
   void applyPendingCommand();
   void updateGroupSubscriptions(const GroupConfig& newConfig);
+  void setCustomTopicCallback(std::function<void(const char*, byte*, unsigned int)> cb);
+  void subscribeExtra(const String& topic);
+  void unsubscribeExtra(const String& topic);
+  void publishExtra(const String& topic, const String& payload);
 }

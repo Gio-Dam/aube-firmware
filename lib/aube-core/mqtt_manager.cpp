@@ -38,6 +38,9 @@ static String s_claimToken;
 static std::function<void()> s_onCheckForUpdates;
 static std::function<void()> s_onRestart;
 static std::function<void()> s_onForgetWifi;
+static std::function<void(const char*, byte*, unsigned int)> s_customCallback = nullptr;
+static String s_extraTopics[5];
+static int    s_numExtraTopics = 0;
 
 // --- Helpers ---
 
@@ -118,6 +121,14 @@ static void applyLiveDoc(const JsonDocument& doc) {
 
 // --- MQTT Callback ---
 static void mqttCallback(char* topic, byte* payload, unsigned int length) {
+  // Extra topics (pairing, etc.) — traités avant le pipeline standard
+  for (int i = 0; i < s_numExtraTopics; i++) {
+    if (strcmp(topic, s_extraTopics[i].c_str()) == 0) {
+      if (s_customCallback) s_customCallback(topic, payload, length);
+      return;
+    }
+  }
+
   // Spotify
   if (strcmp(topic, s_topicSpotify.c_str()) == 0) {
     JsonDocument doc;
@@ -307,6 +318,9 @@ void maintain() {
       String t = "communic8/groupe/" + s_groupConfig->groups[i] + "/config";
       s_client.subscribe(t.c_str());
     }
+    for (int i = 0; i < s_numExtraTopics; i++) {
+      s_client.subscribe(s_extraTopics[i].c_str());
+    }
     s_lastReconnectAttempt = 0;
     publishState();
     publishStatus(s_version, s_model, WiFi.RSSI(), s_claimToken,
@@ -407,6 +421,36 @@ void updateGroupSubscriptions(const GroupConfig& newConfig) {
       Serial.println("Abonné groupe: " + newConfig.groups[i]);
     }
   }
+}
+
+void setCustomTopicCallback(std::function<void(const char*, byte*, unsigned int)> cb) {
+  s_customCallback = cb;
+}
+
+void subscribeExtra(const String& topic) {
+  for (int i = 0; i < s_numExtraTopics; i++)
+    if (s_extraTopics[i] == topic) return;
+  if (s_numExtraTopics < 5) {
+    s_extraTopics[s_numExtraTopics++] = topic;
+    if (s_client.connected()) s_client.subscribe(topic.c_str());
+  }
+}
+
+void unsubscribeExtra(const String& topic) {
+  for (int i = 0; i < s_numExtraTopics; i++) {
+    if (s_extraTopics[i] == topic) {
+      if (s_client.connected()) s_client.unsubscribe(topic.c_str());
+      for (int j = i; j < s_numExtraTopics - 1; j++)
+        s_extraTopics[j] = s_extraTopics[j + 1];
+      s_numExtraTopics--;
+      return;
+    }
+  }
+}
+
+void publishExtra(const String& topic, const String& payload) {
+  if (s_client.connected())
+    s_client.publish(topic.c_str(), payload.c_str());
 }
 
 } // namespace MqttManager
