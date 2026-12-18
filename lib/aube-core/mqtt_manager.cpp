@@ -433,6 +433,8 @@ void subscribeExtra(const String& topic) {
   if (s_numExtraTopics < 5) {
     s_extraTopics[s_numExtraTopics++] = topic;
     if (s_client.connected()) s_client.subscribe(topic.c_str());
+  } else {
+    Serial.println("[MqttManager] subscribeExtra: cap (5) reached, topic not subscribed: " + topic);
   }
 }
 
@@ -443,6 +445,7 @@ void unsubscribeExtra(const String& topic) {
       for (int j = i; j < s_numExtraTopics - 1; j++)
         s_extraTopics[j] = s_extraTopics[j + 1];
       s_numExtraTopics--;
+      s_extraTopics[s_numExtraTopics] = String();  // release heap copy of removed slot
       return;
     }
   }

@@ -39,6 +39,7 @@ namespace MqttManager {
   bool isConnected();
   void applyPendingCommand();
   void updateGroupSubscriptions(const GroupConfig& newConfig);
+  // Sets the callback for extra topics (subscribeExtra). Overwrites any previous callback.
   void setCustomTopicCallback(std::function<void(const char*, byte*, unsigned int)> cb);
   void subscribeExtra(const String& topic);
   void unsubscribeExtra(const String& topic);
