@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <Adafruit_NeoPixel.h>
 #include <time.h>
+#include <ArduinoJson.h>
 
 #include "aube_types.h"
 #include "nvs_manager.h"
@@ -60,8 +61,20 @@ unsigned long lastWifiReconnectAttempt = 0;
 unsigned long lastUpdate = 0;
 bool          isTimeInitialized = false;
 
+// ── Pairing IR ────────────────────────────────────────────────────────────────
+enum PairingState { PAIRING_IDLE, PAIRING_SEARCHING, PAIRING_CONFIRMED };
+PairingState     pairingState       = PAIRING_IDLE;
+const String     PAIRING_TOPIC      = "communic8/pairing/announce";
+unsigned long    pairingBlinkLast   = 0;
+bool             pairingBlinkOn     = false;
+String           pairingMembers[10];
+int              pairingMemberCount = 0;
+
 // ── Forward declarations ──────────────────────────────────────────────────────
 void checkForUpdates();
+void startPairing();
+void confirmPairing();
+void leavePairing();
 
 // ── LED helpers ───────────────────────────────────────────────────────────────
 
@@ -175,6 +188,114 @@ void checkForUpdates() {
   );
 }
 
+// ── Pairing ───────────────────────────────────────────────────────────────────
+
+static void onPairingMessage(const char* topic, byte* payload, unsigned int len) {
+  if (String(topic) != PAIRING_TOPIC) return;
+  JsonDocument doc;
+  if (deserializeJson(doc, payload, len)) return;
+  String action   = doc["action"]  | "";
+  String senderId = doc["chipId"]  | "";
+  if (senderId == chipId) return;  // ignore ses propres messages
+
+  if (action == "search" && pairingState == PAIRING_SEARCHING) {
+    for (int i = 0; i < pairingMemberCount; i++)
+      if (pairingMembers[i] == senderId) return;
+    if (pairingMemberCount < 10) pairingMembers[pairingMemberCount++] = senderId;
+    // Répondre pour que l'autre lampe nous détecte aussi
+    JsonDocument reply;
+    reply["chipId"] = chipId;
+    reply["action"] = "search";
+    String out; serializeJson(reply, out);
+    MqttManager::publishExtra(PAIRING_TOPIC, out);
+  }
+
+  if (action == "confirm") {
+    JsonArrayConst members = doc["members"].as<JsonArrayConst>();
+    bool included = false;
+    for (JsonVariantConst v : members)
+      if (v.as<String>() == chipId) { included = true; break; }
+    if (!included) return;
+
+    String groupId = doc["groupId"] | "";
+    GroupConfig newConfig = groupConfig;
+    bool alreadyIn = false;
+    for (int i = 0; i < newConfig.numGroups; i++)
+      if (newConfig.groups[i] == groupId) { alreadyIn = true; break; }
+    if (!alreadyIn && newConfig.numGroups < 10)
+      newConfig.groups[newConfig.numGroups++] = groupId;
+    MqttManager::updateGroupSubscriptions(newConfig);
+    groupConfig = newConfig;
+    pairingState = PAIRING_CONFIRMED;
+  }
+
+  if (action == "leave") {
+    for (int i = 0; i < pairingMemberCount; i++) {
+      if (pairingMembers[i] == senderId) {
+        for (int j = i; j < pairingMemberCount - 1; j++) pairingMembers[j] = pairingMembers[j + 1];
+        pairingMemberCount--;
+        return;
+      }
+    }
+  }
+}
+
+void startPairing() {
+  if (pairingState != PAIRING_IDLE) return;
+  pairingState = PAIRING_SEARCHING;
+  pairingMemberCount = 0;
+  pairingMembers[pairingMemberCount++] = chipId;
+  MqttManager::setCustomTopicCallback(onPairingMessage);
+  MqttManager::subscribeExtra(PAIRING_TOPIC);
+  JsonDocument doc;
+  doc["chipId"] = chipId;
+  doc["action"] = "search";
+  String out; serializeJson(doc, out);
+  MqttManager::publishExtra(PAIRING_TOPIC, out);
+}
+
+void confirmPairing() {
+  if (pairingState != PAIRING_SEARCHING) return;
+  String groupId = "ir-" + chipId;
+  JsonDocument doc;
+  doc["chipId"]  = chipId;
+  doc["action"]  = "confirm";
+  doc["groupId"] = groupId;
+  JsonArray arr = doc["members"].to<JsonArray>();
+  for (int i = 0; i < pairingMemberCount; i++) arr.add(pairingMembers[i]);
+  String out; serializeJson(doc, out);
+  MqttManager::publishExtra(PAIRING_TOPIC, out);
+
+  GroupConfig newConfig = groupConfig;
+  bool alreadyIn = false;
+  for (int i = 0; i < newConfig.numGroups; i++)
+    if (newConfig.groups[i] == groupId) { alreadyIn = true; break; }
+  if (!alreadyIn && newConfig.numGroups < 10)
+    newConfig.groups[newConfig.numGroups++] = groupId;
+  MqttManager::updateGroupSubscriptions(newConfig);
+  groupConfig = newConfig;
+  pairingState = PAIRING_CONFIRMED;
+}
+
+void leavePairing() {
+  if (pairingState == PAIRING_IDLE) return;
+  JsonDocument doc;
+  doc["chipId"] = chipId;
+  doc["action"] = "leave";
+  String out; serializeJson(doc, out);
+  MqttManager::publishExtra(PAIRING_TOPIC, out);
+
+  GroupConfig newConfig;
+  for (int i = 0; i < groupConfig.numGroups; i++)
+    if (!groupConfig.groups[i].startsWith("ir-"))
+      newConfig.groups[newConfig.numGroups++] = groupConfig.groups[i];
+  MqttManager::updateGroupSubscriptions(newConfig);
+  groupConfig = newConfig;
+  MqttManager::unsubscribeExtra(PAIRING_TOPIC);
+  pairingState       = PAIRING_IDLE;
+  pairingMemberCount = 0;
+}
+
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
 void setup() {
@@ -252,6 +373,21 @@ void loop() {
       strip.show();
       ledState = !ledState;
     }
+    return;
+  }
+
+  // ── Mode pairing ──
+  if (pairingState == PAIRING_SEARCHING) {
+    MqttManager::maintain();
+    if (MqttManager::isConnected()) MqttManager::processLoop();
+    unsigned long nowP = millis();
+    if (nowP - pairingBlinkLast >= 500) {
+      pairingBlinkLast = nowP;
+      pairingBlinkOn = !pairingBlinkOn;
+      pairingBlinkOn ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
+      strip.show();
+    }
+    // IR reading added in Task 4 (handleIrCommand not yet defined)
     return;
   }
 
