@@ -3,6 +3,8 @@
 #include <Adafruit_NeoPixel.h>
 #include <time.h>
 #include <ArduinoJson.h>
+#include <IRrecv.h>
+#include <IRremoteESP8266.h>
 
 #include "aube_types.h"
 #include "nvs_manager.h"
@@ -17,6 +19,28 @@
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              5
 #define LEDS_PER_WRAP    4
+#define IR_RECV_PIN      4
+
+// NEC codes (télécommande 24 boutons, relevés le 2026-12-21)
+#define IR_ON            0x00FFA05FUL
+#define IR_OFF           0x00FF20DFUL
+#define IR_BRI_UP        0x00FF609FUL
+#define IR_BRI_DOWN      0x00FFE01FUL
+#define IR_HUE_UP        0x00FF906FUL
+#define IR_HUE_DOWN      0x00FF10EFUL
+#define IR_WHITE_WARM    0x00FF50AFUL
+#define IR_WHITE_COLD    0x00FFD02FUL
+#define IR_PRESET1       0x00FFB04FUL
+#define IR_PRESET2       0x00FF30CFUL
+#define IR_PRESET3       0x00FF708FUL
+#define IR_PRESET4       0x00FFF00FUL
+#define IR_EFFECT_PREV   0x00FFA857UL
+#define IR_EFFECT_NEXT   0x00FF28D7UL
+#define IR_SPEED_UP      0x00FF6897UL
+#define IR_SPEED_DOWN    0x00FFE817UL
+#define IR_PAIR          0x00FF9867UL
+#define IR_CONFIRM       0x00FF18E7UL
+#define IR_LEAVE         0x00FF58A7UL
 
 // ── Capabilities ─────────────────────────────────────────────────────────────
 const char* SUPPORTED_EFFECTS[] = {
@@ -72,11 +96,16 @@ int              pairingMemberCount = 0;
 static enum PendingPairAction { PA_NONE, PA_SEARCH_REPLY, PA_CONFIRM_JOIN, PA_LEAVE_CLEANUP } s_pendingPairAction = PA_NONE;
 static String s_pendingPairGroupId;
 
+// ── IR receiver ───────────────────────────────────────────────────────────────
+IRrecv         irRecv(IR_RECV_PIN, 1024, 50, true);
+decode_results irResults;
+
 // ── Forward declarations ──────────────────────────────────────────────────────
 void checkForUpdates();
 void startPairing();
 void confirmPairing();
 void leavePairing();
+void handleIrCommand(uint32_t code);
 
 // ── LED helpers ───────────────────────────────────────────────────────────────
 
@@ -127,6 +156,42 @@ uint32_t getWrappedColorForProgress(float progress, uint32_t* colors, int count)
   int r1 = (colors[index] >> 16) & 0xFF, g1 = (colors[index] >> 8) & 0xFF, b1 = colors[index] & 0xFF;
   int r2 = (colors[next] >> 16) & 0xFF, g2 = (colors[next] >> 8) & 0xFF, b2 = colors[next] & 0xFF;
   return strip.Color(r1 + (r2-r1)*fraction, g1 + (g2-g1)*fraction, b1 + (b2-b1)*fraction);
+}
+
+// ── HSV helpers ───────────────────────────────────────────────────────────────
+
+struct HsvColor { float h, s, v; };
+
+HsvColor rgbToHsv(uint8_t r, uint8_t g, uint8_t b) {
+  float rf = r / 255.0f, gf = g / 255.0f, bf = b / 255.0f;
+  float cMax = max(rf, max(gf, bf));
+  float cMin = min(rf, min(gf, bf));
+  float delta = cMax - cMin;
+  HsvColor hsv = { 0.0f, 0.0f, cMax };
+  if (delta < 0.001f) return hsv;
+  hsv.s = delta / cMax;
+  if (cMax == rf)      hsv.h = 60.0f * fmod((gf - bf) / delta, 6.0f);
+  else if (cMax == gf) hsv.h = 60.0f * ((bf - rf) / delta + 2.0f);
+  else                 hsv.h = 60.0f * ((rf - gf) / delta + 4.0f);
+  if (hsv.h < 0) hsv.h += 360.0f;
+  return hsv;
+}
+
+void hsvToRgb(HsvColor hsv, uint8_t& r, uint8_t& g, uint8_t& b) {
+  float c = hsv.v * hsv.s;
+  float x = c * (1.0f - fabsf(fmod(hsv.h / 60.0f, 2.0f) - 1.0f));
+  float m = hsv.v - c;
+  float rf = 0.0f, gf = 0.0f, bf = 0.0f;
+  int sector = (int)(hsv.h / 60.0f) % 6;
+  if      (sector == 0) { rf = c; gf = x; }
+  else if (sector == 1) { rf = x; gf = c; }
+  else if (sector == 2) { gf = c; bf = x; }
+  else if (sector == 3) { gf = x; bf = c; }
+  else if (sector == 4) { rf = x; bf = c; }
+  else                  { rf = c; bf = x; }
+  r = (uint8_t)((rf + m) * 255.0f);
+  g = (uint8_t)((gf + m) * 255.0f);
+  b = (uint8_t)((bf + m) * 255.0f);
 }
 
 // ── Spotify sync ──────────────────────────────────────────────────────────────
@@ -295,6 +360,99 @@ void leavePairing() {
   pairingMemberCount = 0;
 }
 
+// ── IR command handler ────────────────────────────────────────────────────────
+
+void handleIrCommand(uint32_t code) {
+  state.isLiveMode = true;
+  state.userHasManualControl = true;
+
+  switch (code) {
+    case IR_ON:
+      state.isLampOn = true;
+      break;
+    case IR_OFF:
+      state.isLampOn = false;
+      break;
+    case IR_BRI_UP:
+      state.globalBrightness = constrain(state.globalBrightness + 25, 10, 255);
+      break;
+    case IR_BRI_DOWN:
+      state.globalBrightness = constrain(state.globalBrightness - 25, 10, 255);
+      break;
+    case IR_HUE_UP: {
+      HsvColor hsv = rgbToHsv(state.targetR, state.targetG, state.targetB);
+      hsv.h = fmod(hsv.h + 15.0f, 360.0f);
+      if (hsv.s < 0.1f) { hsv.s = 1.0f; hsv.v = 1.0f; }
+      hsvToRgb(hsv, state.targetR, state.targetG, state.targetB);
+      break;
+    }
+    case IR_HUE_DOWN: {
+      HsvColor hsv = rgbToHsv(state.targetR, state.targetG, state.targetB);
+      hsv.h = fmod(hsv.h - 15.0f + 360.0f, 360.0f);
+      if (hsv.s < 0.1f) { hsv.s = 1.0f; hsv.v = 1.0f; }
+      hsvToRgb(hsv, state.targetR, state.targetG, state.targetB);
+      break;
+    }
+    case IR_WHITE_WARM:
+      state.targetR = 255; state.targetG = 147; state.targetB = 41;
+      state.currentEffect = "static";
+      break;
+    case IR_WHITE_COLD:
+      state.targetR = 255; state.targetG = 255; state.targetB = 251;
+      state.currentEffect = "static";
+      break;
+    case IR_PRESET1:
+      state.targetR = 255; state.targetG = 100; state.targetB = 0;
+      state.currentEffect = "static";
+      break;
+    case IR_PRESET2:
+      state.targetR = 128; state.targetG = 0;   state.targetB = 255;
+      state.currentEffect = "static";
+      break;
+    case IR_PRESET3:
+      state.targetR = 0;   state.targetG = 200; state.targetB = 255;
+      state.currentEffect = "static";
+      break;
+    case IR_PRESET4:
+      state.targetR = 0;   state.targetG = 200; state.targetB = 50;
+      state.currentEffect = "static";
+      break;
+    case IR_EFFECT_PREV: {
+      int idx = 0;
+      for (int i = 0; i < NUM_SUPPORTED_EFFECTS; i++)
+        if (state.currentEffect == SUPPORTED_EFFECTS[i]) { idx = i; break; }
+      state.currentEffect = SUPPORTED_EFFECTS[(idx - 1 + NUM_SUPPORTED_EFFECTS) % NUM_SUPPORTED_EFFECTS];
+      break;
+    }
+    case IR_EFFECT_NEXT: {
+      int idx = 0;
+      for (int i = 0; i < NUM_SUPPORTED_EFFECTS; i++)
+        if (state.currentEffect == SUPPORTED_EFFECTS[i]) { idx = i; break; }
+      state.currentEffect = SUPPORTED_EFFECTS[(idx + 1) % NUM_SUPPORTED_EFFECTS];
+      break;
+    }
+    case IR_SPEED_UP:
+      state.effectSpeed = constrain(state.effectSpeed + 10, 1, 255);
+      break;
+    case IR_SPEED_DOWN:
+      state.effectSpeed = constrain(state.effectSpeed - 10, 1, 255);
+      break;
+    case IR_PAIR:
+      startPairing();
+      return;
+    case IR_CONFIRM:
+      confirmPairing();
+      return;
+    case IR_LEAVE:
+      leavePairing();
+      return;
+    default:
+      return;
+  }
+
+  MqttManager::publishState();
+}
+
 // ── Setup ─────────────────────────────────────────────────────────────────────
 
 void setup() {
@@ -316,6 +474,7 @@ void setup() {
   strip.begin();
   strip.clear();
   strip.show();
+  irRecv.enableIRIn();
 
   Serial.println("\n==========================================");
   Serial.println("CHIP ID     : " + chipId);
@@ -361,18 +520,28 @@ void setup() {
 // ── Loop ──────────────────────────────────────────────────────────────────────
 
 void loop() {
+  // ── IR — toujours traité en premier, fonctionne sans WiFi ──
+  if (irRecv.decode(&irResults)) {
+    if (!irResults.repeat && irResults.decode_type == NEC)
+      handleIrCommand((uint32_t)irResults.value);
+    irRecv.resume();
+  }
+
   // ── Mode AP ──
   if (WifiManager::isInAPMode()) {
     WifiManager::handleClient();
-    unsigned long now = millis();
-    if (now - lastUpdate > 500) {
-      lastUpdate = now;
-      static bool ledState = false;
-      ledState ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
-      strip.show();
-      ledState = !ledState;
+    if (!state.userHasManualControl) {
+      unsigned long now = millis();
+      if (now - lastUpdate > 500) {
+        lastUpdate = now;
+        static bool ledState = false;
+        ledState ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
+        strip.show();
+        ledState = !ledState;
+      }
+      return;  // clignote bleu tant que l'IR n'a pas pris le contrôle
     }
-    return;
+    // IR a pris le contrôle → passe au rendu normal sans WiFi
   }
 
   // ── Mode pairing ──
@@ -417,7 +586,11 @@ void loop() {
       pairingBlinkOn ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
       strip.show();
     }
-    // IR reading added in Task 4 (handleIrCommand not yet defined)
+    if (irRecv.decode(&irResults)) {
+      if (!irResults.repeat && irResults.decode_type == NEC)
+        handleIrCommand((uint32_t)irResults.value);
+      irRecv.resume();
+    }
     return;
   }
 
@@ -493,8 +666,9 @@ void loop() {
         strip.updateLength(numLeds);
         lastNumLeds = numLeds;
       }
+    }
 
-      // Color interpolation
+      // Color interpolation — toujours, fonctionne sans WiFi
       auto smoothStep = [](uint8_t& cur, uint8_t target) {
         if (cur == target) return;
         int diff = target - cur;
@@ -759,6 +933,5 @@ void loop() {
         for (int i = litLeds; i < numLeds; i++) strip.setPixelColor(i, 0);
         strip.show();
       }
-    }
   }
 }
