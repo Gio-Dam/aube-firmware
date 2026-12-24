@@ -1,5 +1,6 @@
 #include "mqtt_manager.h"
 #include "nvs_manager.h"
+#include "alert_manager.h"
 #include <WiFi.h>
 #include <PubSubClient.h>
 #include <ArduinoJson.h>
@@ -135,6 +136,7 @@ static void mqttCallback(char* topic, byte* payload, unsigned int length) {
     if (!deserializeJson(doc, payload, length)) {
       LampState& st = *s_state;
       if (doc["beats"].is<JsonArray>()) {
+        AlertManager::end(st);
         st.isSpotifySyncActive = true; st.isLiveMode = true; st.isLampOn = true;
         JsonArray arr = doc["beats"].as<JsonArray>();
         st.spotifyBeatsCount = 0; st.currentSpotifyBeatIndex = 0;
@@ -189,6 +191,16 @@ static void mqttCallback(char* topic, byte* payload, unsigned int length) {
   if (action == "forget_wifi") { s_onForgetWifi(); return; }
 
   if (action == "live") {
+    // Alerte temporaire : l'état actuel est mémorisé puis rétabli à la fin.
+    // Toute autre commande met fin à l'alerte en cours.
+    const bool isAlert = doc["alert"] | false;
+    if (isAlert) {
+      int seconds = doc["duration"] | 0;
+      AlertManager::begin(*s_state, millis(), seconds > 0 ? seconds * 1000UL : 0);
+    } else {
+      AlertManager::end(*s_state);
+    }
+
     s_state->isLiveMode = true;
     s_state->timerFinished = false;
     s_state->userHasManualControl = true;
@@ -211,10 +223,13 @@ static void mqttCallback(char* topic, byte* payload, unsigned int length) {
     }
 
     applyLiveDoc(doc);
+    // La fin de l'alerte est gérée par AlertManager, pas par la minuterie
+    if (isAlert) s_state->isTimerActive = false;
     s_state->pendingStatePublish = true;
 
   } else {
     // Alarm config
+    AlertManager::end(*s_state);
     s_state->isLiveMode = false;
     s_state->timerFinished = false;
 
@@ -340,7 +355,7 @@ void publishState() {
   doc["state"]      = s_state->isLampOn ? "ON" : "OFF";
   doc["brightness"] = s_state->globalBrightness;
   char hex[8];
-  snprintf(hex, sizeof(hex), "#%02x%02x%02x", s_state->currentR, s_state->currentG, s_state->currentB);
+  snprintf(hex, sizeof(hex), "#%02x%02x%02x", s_state->targetR, s_state->targetG, s_state->targetB);
   doc["color"]  = String(hex);
   doc["effect"] = s_state->currentEffect;
   if (s_state->isTimerActive) {

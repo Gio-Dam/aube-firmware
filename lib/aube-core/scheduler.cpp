@@ -1,4 +1,5 @@
 #include "scheduler.h"
+#include "alert_manager.h"
 #include <time.h>
 
 namespace Scheduler {
@@ -52,6 +53,18 @@ void check(LampState& state,
   if (dawnStart < 0) dawnStart += 1440;
   int sleepStart = (today.sleepHour * 60 + today.sleepMinute) - today.fadeSleep;
   if (sleepStart < 0) sleepStart += 1440;
+
+  // Un réveil ou un coucher programmé passe avant une alerte en cours
+  auto startOf = [](int hour, int minute, int fade) {
+    return (hour * 60 + minute - fade + 1440) % 1440;
+  };
+  if (currentTotalMinutes == dawnStart || currentTotalMinutes == sleepStart ||
+      (oneTime.activeWake &&
+       currentTotalMinutes == startOf(oneTime.wakeHour, oneTime.wakeMinute, oneTime.fadeWake)) ||
+      (oneTime.activeSleep &&
+       currentTotalMinutes == startOf(oneTime.sleepHour, oneTime.sleepMinute, oneTime.fadeSleep))) {
+    AlertManager::end(state);
+  }
 
   bool oneTimeWakeTriggered = false;
   if (oneTime.activeWake) {

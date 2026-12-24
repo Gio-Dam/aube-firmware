@@ -12,6 +12,7 @@
 #include "ota_manager.h"
 #include "scheduler.h"
 #include "mqtt_manager.h"
+#include "alert_manager.h"
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-origin"
@@ -363,6 +364,7 @@ void leavePairing() {
 // ── IR command handler ────────────────────────────────────────────────────────
 
 void handleIrCommand(uint32_t code) {
+  AlertManager::end(state);  // la télécommande reprend la main sur une alerte
   state.isLiveMode = true;
   state.userHasManualControl = true;
 
@@ -669,6 +671,9 @@ void loop() {
     }
 
       // Color interpolation — toujours, fonctionne sans WiFi
+      // Fin d'alerte : retour à l'état précédent
+      AlertManager::update(state, millis());
+
       auto smoothStep = [](uint8_t& cur, uint8_t target) {
         if (cur == target) return;
         int diff = target - cur;

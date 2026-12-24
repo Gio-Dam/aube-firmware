@@ -9,6 +9,7 @@
 #include "ota_manager.h"
 #include "scheduler.h"
 #include "mqtt_manager.h"
+#include "alert_manager.h"
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-strip"
@@ -318,6 +319,9 @@ void loop() {
         strip.updateLength(numLeds);
         lastNumLeds = numLeds;
       }
+
+      // Fin d'alerte : retour à l'état précédent
+      AlertManager::update(state, millis());
 
       auto smoothStep = [](uint8_t& cur, uint8_t target) {
         if (cur == target) return;
