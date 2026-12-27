@@ -70,15 +70,17 @@ void check(LampState& state,
   if (oneTime.activeWake) {
     int otDawnStart = (oneTime.wakeHour * 60 + oneTime.wakeMinute) - oneTime.fadeWake;
     if (otDawnStart < 0) otDawnStart += 1440;
-    if (currentTotalMinutes == otDawnStart && !state.isLampOn && !state.userHasManualControl) {
-      state.currentEffect = "sunrise";
-      state.sunriseDurationMillis = (unsigned long)oneTime.fadeWake * MS_PER_MINUTE;
-      state.sunriseStartMs = millis();
-      state.isLiveMode = true;
-      state.isLampOn = true;
-      oneTime.activeWake = false;
-      oneTimeWakeTriggered = true;
-      onStateChange();
+    if (currentTotalMinutes == otDawnStart) {
+      oneTime.activeWake = false;  // Toujours consommer — évite le re-déclenchement le lendemain
+      if (!state.userHasManualControl) {
+        state.currentEffect = "sunrise";
+        state.sunriseDurationMillis = (unsigned long)oneTime.fadeWake * MS_PER_MINUTE;
+        state.sunriseStartMs = millis();
+        state.isLiveMode = true;
+        state.isLampOn = true;
+        oneTimeWakeTriggered = true;
+        onStateChange();
+      }
     }
   }
 
@@ -86,15 +88,17 @@ void check(LampState& state,
   if (oneTime.activeSleep) {
     int otSleepStart = (oneTime.sleepHour * 60 + oneTime.sleepMinute) - oneTime.fadeSleep;
     if (otSleepStart < 0) otSleepStart += 1440;
-    if (currentTotalMinutes == otSleepStart && state.isLampOn && !state.userHasManualControl) {
-      state.currentEffect = "sunset";
-      state.sunsetDurationMillis = (unsigned long)oneTime.fadeSleep * MS_PER_MINUTE;
-      state.sunsetStartMs = millis();
-      state.isLiveMode = true;
-      state.isLampOn = true;
-      oneTime.activeSleep = false;
-      oneTimeSleepTriggered = true;
-      onStateChange();
+    if (currentTotalMinutes == otSleepStart) {
+      oneTime.activeSleep = false;  // Toujours consommer
+      if (!state.userHasManualControl) {
+        state.currentEffect = "sunset";
+        state.sunsetDurationMillis = (unsigned long)oneTime.fadeSleep * MS_PER_MINUTE;
+        state.sunsetStartMs = millis();
+        state.isLiveMode = true;
+        state.isLampOn = true;
+        oneTimeSleepTriggered = true;
+        onStateChange();
+      }
     }
   }
 

@@ -50,7 +50,7 @@ void loadSchedules(DayConfig* schedules, int count) {
   prefs.end();
   if (len != sizeof(DayConfig) * count) {
     for (int i = 0; i < count; i++) {
-      schedules[i] = { true, 7, 0, 22, 0, 30, 30 };
+      schedules[i] = { false, 7, 0, 22, 0, 30, 30 };
     }
   }
 }
