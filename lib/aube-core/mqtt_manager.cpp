@@ -121,10 +121,10 @@ static void applyAutoRecipe(const JsonDocument& doc) {
   float sat = doc["saturation"] | 1.0f;
   sat = constrain(sat, 0.0f, 1.0f);
   if (sat < 0.99f) {
-    uint8_t gray = (uint8_t)((st.targetR + st.targetG + st.targetB) / 3);
-    st.targetR = (uint8_t)(gray + (st.targetR - gray) * sat);
-    st.targetG = (uint8_t)(gray + (st.targetG - gray) * sat);
-    st.targetB = (uint8_t)(gray + (st.targetB - gray) * sat);
+    int gray = (st.targetR + st.targetG + st.targetB) / 3;
+    st.targetR = (uint8_t)constrain((int)(gray + ((int)st.targetR - gray) * sat), 0, 255);
+    st.targetG = (uint8_t)constrain((int)(gray + ((int)st.targetG - gray) * sat), 0, 255);
+    st.targetB = (uint8_t)constrain((int)(gray + ((int)st.targetB - gray) * sat), 0, 255);
   }
 
   // Intensité → brightness (0-100 → 5-255)
