@@ -2,6 +2,7 @@
 #include <WiFi.h>
 #include <Adafruit_NeoPixel.h>
 #include <time.h>
+#include <ArduinoJson.h>
 
 #include "aube_types.h"
 #include "nvs_manager.h"
@@ -312,6 +313,36 @@ void loop() {
         if (timeinfo.tm_hour == 12 && timeinfo.tm_min == 0 && lastOtaMinute != totalMin) {
           lastOtaMinute = totalMin;
           checkForUpdates();
+        }
+
+        // Rapport journalier à 23h50 UTC — une fois par jour
+        static int lastDailyReportMin = -1;
+        {
+          struct timeval tvD; gettimeofday(&tvD, NULL);
+          struct tm tmD; gmtime_r(&tvD.tv_sec, &tmD);
+          int totalMinD = tmD.tm_hour * 60 + tmD.tm_min;
+          if (tmD.tm_hour == 23 && tmD.tm_min == 50 && lastDailyReportMin != totalMinD) {
+            lastDailyReportMin = totalMinD;
+            if (state.isAutoMode) {
+              if (state.dailyActualSleepHour < 0) state.dailyActualSleepHour = 23;
+              JsonDocument dailyDoc;
+              dailyDoc["sunriseSimulated"] = state.dailySunriseSimulated;
+              dailyDoc["sunsetSimulated"]  = state.dailySunsetSimulated;
+              dailyDoc["actualWakeHour"]   = state.dailyActualWakeHour;
+              dailyDoc["actualSleepHour"]  = state.dailyActualSleepHour;
+              dailyDoc["blueAfter21h"]     = false;  // auto mode garantit pas de lumière bleue avant sommeil
+              dailyDoc["scenesCount"]      = state.dailyScenesCount;
+              String dailyPayload;
+              serializeJson(dailyDoc, dailyPayload);
+              MqttManager::publishExtra("communic8/lampe/" + chipId + "/daily", dailyPayload);
+              // Reset pour le lendemain
+              state.dailySunriseSimulated = false;
+              state.dailySunsetSimulated  = false;
+              state.dailyActualWakeHour   = -1;
+              state.dailyActualSleepHour  = -1;
+              state.dailyScenesCount      = 0;
+            }
+          }
         }
       }
 

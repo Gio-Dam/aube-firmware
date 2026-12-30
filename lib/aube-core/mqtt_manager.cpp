@@ -130,6 +130,30 @@ static void applyAutoRecipe(const JsonDocument& doc) {
   // Phase
   if (doc["phase"].is<const char*>()) st.autoPhase = doc["phase"].as<const char*>();
 
+  // Tracking pour rapport journalier
+  if (st.autoPhase == "sunrise") st.dailySunriseSimulated = true;
+  if (st.autoPhase == "sunset")  st.dailySunsetSimulated  = true;
+  st.dailyScenesCount++;
+
+  // Heure de lever réelle = première recette hors nuit
+  if (st.dailyActualWakeHour < 0 && st.autoPhase != "night" && st.autoPhase != "pre_dawn") {
+    struct timeval tvWake;
+    gettimeofday(&tvWake, NULL);
+    struct tm tmWake;
+    gmtime_r(&tvWake.tv_sec, &tmWake);
+    st.dailyActualWakeHour = (int8_t)tmWake.tm_hour;
+  }
+
+  // Heure de coucher réelle = première recette pre_sleep ou night
+  if (st.dailyActualSleepHour < 0 &&
+      (st.autoPhase == "pre_sleep" || st.autoPhase == "night")) {
+    struct timeval tvSleep;
+    gettimeofday(&tvSleep, NULL);
+    struct tm tmSleep;
+    gmtime_r(&tvSleep.tv_sec, &tmSleep);
+    st.dailyActualSleepHour = (int8_t)tmSleep.tm_hour;
+  }
+
   // Ancrage temporel de l'effet
   struct timeval tvOrigin;
   gettimeofday(&tvOrigin, NULL);
