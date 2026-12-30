@@ -52,6 +52,90 @@ static bool isEffectSupported(const String& effect) {
   return false;
 }
 
+// Algorithme de Tanner Helland — Kelvin (1000–10000) vers RGB
+static void kelvinToRgb(int kelvin, uint8_t& r, uint8_t& g, uint8_t& b) {
+  float temp = constrain(kelvin, 1000, 10000) / 100.0f;
+
+  // Rouge
+  if (temp <= 66.0f) {
+    r = 255;
+  } else {
+    float rv = 329.698727446f * powf(temp - 60.0f, -0.1332047592f);
+    r = (uint8_t)constrain((int)rv, 0, 255);
+  }
+
+  // Vert
+  if (temp <= 66.0f) {
+    float gv = 99.4708025861f * logf(temp) - 161.1195681661f;
+    g = (uint8_t)constrain((int)gv, 0, 255);
+  } else {
+    float gv = 288.1221695283f * powf(temp - 60.0f, -0.0755148492f);
+    g = (uint8_t)constrain((int)gv, 0, 255);
+  }
+
+  // Bleu
+  if (temp >= 66.0f) {
+    b = 255;
+  } else if (temp <= 19.0f) {
+    b = 0;
+  } else {
+    float bv = 138.5177312231f * logf(temp - 10.0f) - 305.0447927307f;
+    b = (uint8_t)constrain((int)bv, 0, 255);
+  }
+}
+
+static void applyAutoRecipe(const JsonDocument& doc) {
+  LampState& st = *s_state;
+  AlertManager::end(st);
+
+  st.isAutoMode             = true;
+  st.isLiveMode             = true;
+  st.isLampOn               = true;
+  st.userHasManualControl   = false;
+  st.isSpotifySyncActive    = false;
+  st.isTimerActive          = false;
+  st.timerFinished          = false;
+
+  // Kelvin → RGB
+  int kelvin = doc["kelvin_target"] | 4000;
+  kelvinToRgb(kelvin, st.targetR, st.targetG, st.targetB);
+
+  // Saturation (1.0 = pur, 0.0 = gris)
+  float sat = doc["saturation"] | 1.0f;
+  sat = constrain(sat, 0.0f, 1.0f);
+  if (sat < 0.99f) {
+    uint8_t gray = (uint8_t)((st.targetR + st.targetG + st.targetB) / 3);
+    st.targetR = (uint8_t)(gray + (st.targetR - gray) * sat);
+    st.targetG = (uint8_t)(gray + (st.targetG - gray) * sat);
+    st.targetB = (uint8_t)(gray + (st.targetB - gray) * sat);
+  }
+
+  // Intensité → brightness (0-100 → 5-255)
+  int intensity = doc["intensity_target"] | 50;
+  st.globalBrightness = (uint8_t)constrain((intensity * 255) / 100, 5, 255);
+
+  // Effet
+  if (doc["effect"].is<const char*>()) {
+    String eff = doc["effect"].as<const char*>();
+    if (isEffectSupported(eff)) st.currentEffect = eff;
+    else                        st.currentEffect = "static";
+  } else {
+    st.currentEffect = "static";
+  }
+
+  // Vitesse
+  int speed = doc["speed"] | 30;
+  st.effectSpeed = (uint8_t)constrain(speed, 1, 100);
+
+  // Phase
+  if (doc["phase"].is<const char*>()) st.autoPhase = doc["phase"].as<const char*>();
+
+  // Ancrage temporel de l'effet
+  struct timeval tvOrigin;
+  gettimeofday(&tvOrigin, NULL);
+  st.effectOriginMs = (int64_t)tvOrigin.tv_sec * 1000LL + (int64_t)tvOrigin.tv_usec / 1000LL;
+}
+
 static void applyLiveDoc(const JsonDocument& doc) {
   LampState& st = *s_state;
   if (doc["state"].is<String>()) {
@@ -226,6 +310,11 @@ static void mqttCallback(char* topic, byte* payload, unsigned int length) {
     // La fin de l'alerte est gérée par AlertManager, pas par la minuterie
     if (isAlert) s_state->isTimerActive = false;
     s_state->pendingStatePublish = true;
+
+  } else if (action == "auto_recipe") {
+    applyAutoRecipe(doc);
+    s_state->pendingStatePublish = true;
+    return;
 
   } else {
     // Alarm config
