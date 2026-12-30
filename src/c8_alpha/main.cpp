@@ -315,35 +315,6 @@ void loop() {
           checkForUpdates();
         }
 
-        // Rapport journalier à 23h50 UTC — une fois par jour
-        static int lastDailyReportMin = -1;
-        {
-          struct timeval tvD; gettimeofday(&tvD, NULL);
-          struct tm tmD; gmtime_r(&tvD.tv_sec, &tmD);
-          int totalMinD = tmD.tm_hour * 60 + tmD.tm_min;
-          if (tmD.tm_hour == 23 && tmD.tm_min == 50 && lastDailyReportMin != totalMinD) {
-            lastDailyReportMin = totalMinD;
-            if (state.isAutoMode) {
-              if (state.dailyActualSleepHour < 0) state.dailyActualSleepHour = 23;
-              JsonDocument dailyDoc;
-              dailyDoc["sunriseSimulated"] = state.dailySunriseSimulated;
-              dailyDoc["sunsetSimulated"]  = state.dailySunsetSimulated;
-              dailyDoc["actualWakeHour"]   = state.dailyActualWakeHour;
-              dailyDoc["actualSleepHour"]  = state.dailyActualSleepHour;
-              dailyDoc["blueAfter21h"]     = false;  // auto mode garantit pas de lumière bleue avant sommeil
-              dailyDoc["scenesCount"]      = state.dailyScenesCount;
-              String dailyPayload;
-              serializeJson(dailyDoc, dailyPayload);
-              MqttManager::publishExtra("communic8/lampe/" + chipId + "/daily", dailyPayload);
-              // Reset pour le lendemain
-              state.dailySunriseSimulated = false;
-              state.dailySunsetSimulated  = false;
-              state.dailyActualWakeHour   = -1;
-              state.dailyActualSleepHour  = -1;
-              state.dailyScenesCount      = 0;
-            }
-          }
-        }
       }
 
       // Deferred command (startTime sync)
@@ -431,15 +402,7 @@ void loop() {
         strip.clear(); strip.show();
       } else if (state.isLiveMode || inTransition) {
         {
-          uint8_t renderBrightness = state.globalBrightness;
-          if (state.isAutoMode) {
-            // Variation organique lente — somme de 2 sinus aux périodes incommensurables
-            // Cycle ~15 min (900s) + ~22 min (1300s) → résultat jamais périodique
-            float t = millis() / 1000.0f;
-            float noise = 0.025f * sinf(t / 900.0f) + 0.025f * sinf(t / 1300.0f);
-            renderBrightness = (uint8_t)constrain((int)(state.globalBrightness * (1.0f + noise)), 5, 255);
-          }
-          strip.setBrightness(renderBrightness);
+          strip.setBrightness(state.globalBrightness);
         }
 
         // Temps écoulé depuis le début de l'effet (synchronisé via UTC si disponible)

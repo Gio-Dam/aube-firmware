@@ -70,14 +70,4 @@ struct LampState {
 
   int64_t effectOriginMs = 0;  // UTC ms quand l'effet a commencé (pour sync groupe)
 
-  // Mode automatique (recette circulaire serveur)
-  bool   isAutoMode  = false;
-  String autoPhase   = "midday";
-
-  // Tracking journalier pour rapport nightly
-  bool    dailySunriseSimulated = false;
-  bool    dailySunsetSimulated  = false;
-  int8_t  dailyActualWakeHour   = -1;  // -1 = pas encore enregistré
-  int8_t  dailyActualSleepHour  = -1;
-  uint16_t dailyScenesCount     = 0;
 };
