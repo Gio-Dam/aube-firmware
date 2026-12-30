@@ -89,8 +89,63 @@ static void applyLiveDoc(const JsonDocument& doc) {
         st.sunriseDurationMillis = (doc["fadeWakeUp"].is<int>() ? (unsigned long)(int)doc["fadeWakeUp"] : 30) * 60000UL;
         st.sunriseStartMs = millis();
       } else if (eff == "sunset") {
-        st.sunsetDurationMillis = (doc["fadeSleep"].is<int>() ? (unsigned long)(int)doc["fadeSleep"] : 30) * 60000UL;
-        st.sunsetStartMs = millis();
+        unsigned long fadeSleepMs = (doc["fadeSleep"].is<int>() ? (unsigned long)(int)doc["fadeSleep"] : 30) * 60000UL;
+        // resumeBrightness: -1 = continuer, 0.5 = lecture, 1.0 = repartir, absent = démarrage frais
+        float resumeBrightness = doc["resumeBrightness"] | 999.0f;
+        bool isResume = resumeBrightness < 2.0f && st.currentEffect == "sunset";
+
+        if (isResume) {
+          // Calculer la luminosité normalisée actuelle
+          float currentNormBs = 1.0f;
+          unsigned long nowMs = millis();
+          if (st.sunsetPreRise && nowMs < st.sunsetPreRiseEndMs) {
+            float rp = 1.0f - (float)(st.sunsetPreRiseEndMs - nowMs) / 20000.0f;
+            rp = rp < 0.0f ? 0.0f : (rp > 1.0f ? 1.0f : rp);
+            currentNormBs = st.sunsetPreRiseFromBs + (st.sunsetStartBs - st.sunsetPreRiseFromBs) * rp;
+          } else if (st.sunsetDurationMillis > 0) {
+            float p = (float)(nowMs - st.sunsetStartMs) / (float)st.sunsetDurationMillis;
+            p = p < 0.0f ? 0.0f : (p > 1.0f ? 1.0f : p);
+            currentNormBs = st.sunsetStartBs * (1.0f - p * p);
+          }
+
+          if (resumeBrightness < 0.0f) {
+            // Continuer : étendre la durée pour que le temps RESTANT = fadeSleepMs
+            float p_current = st.sunsetDurationMillis > 0
+              ? (float)(nowMs - st.sunsetStartMs) / (float)st.sunsetDurationMillis : 0.0f;
+            p_current = p_current < 0.0f ? 0.0f : (p_current > 1.0f ? 1.0f : p_current);
+            float remaining = 1.0f - p_current;
+            if (remaining > 0.01f) {
+              st.sunsetDurationMillis = (unsigned long)((float)fadeSleepMs / remaining);
+              // sunsetStartMs et sunsetStartBs inchangés → couleur et luminosité préservées
+            } else {
+              st.sunsetStartBs = currentNormBs > 0.01f ? currentNormBs : 0.05f;
+              st.sunsetStartMs = nowMs;
+              st.sunsetDurationMillis = fadeSleepMs;
+            }
+            st.sunsetPreRise = false;
+          } else {
+            // Lecture (0.5) ou Repartir (1.0) : montée douce vers la cible puis fondu
+            float targetBs = resumeBrightness > 1.0f ? 1.0f : resumeBrightness;
+            if (targetBs > currentNormBs + 0.02f) {
+              st.sunsetPreRise = true;
+              st.sunsetPreRiseFromBs = currentNormBs;
+              st.sunsetPreRiseEndMs = nowMs + 20000UL;
+              st.sunsetStartBs = targetBs;
+              st.sunsetStartMs = nowMs + 20000UL;
+            } else {
+              st.sunsetPreRise = false;
+              st.sunsetStartBs = targetBs < currentNormBs ? targetBs : currentNormBs;
+              st.sunsetStartMs = nowMs;
+            }
+            st.sunsetDurationMillis = fadeSleepMs;
+          }
+        } else {
+          // Démarrage frais (comportement original)
+          st.sunsetDurationMillis = fadeSleepMs;
+          st.sunsetStartBs = 1.0f;
+          st.sunsetPreRise = false;
+          st.sunsetStartMs = millis();
+        }
       }
     }
     // Effect non supporté → ignoré silencieusement

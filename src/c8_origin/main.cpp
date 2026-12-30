@@ -929,12 +929,24 @@ void loop() {
           strip.setBrightness(255);
           strip.fill(getSmoothColorForProgress(progress, wakeUpColors, 7, bs));
         } else if (state.currentEffect == "sunset") {
-          float progress = state.sunsetDurationMillis > 0
-            ? (float)(millis() - state.sunsetStartMs) / state.sunsetDurationMillis : 0.0f;
-          progress = constrain(progress, 0.0f, 1.0f);
-          float bs = pow(1.0f - progress, 2.0f) * (state.globalBrightness / 255.0f);
-          strip.setBrightness(255);
-          strip.fill(getSmoothColorForProgress(progress, sleepColors, 7, bs));
+          unsigned long nowMs = millis();
+          float bs;
+          if (state.sunsetPreRise && nowMs < state.sunsetPreRiseEndMs) {
+            float rp = 1.0f - (float)(state.sunsetPreRiseEndMs - nowMs) / 20000.0f;
+            rp = constrain(rp, 0.0f, 1.0f);
+            float normBs = state.sunsetPreRiseFromBs + (state.sunsetStartBs - state.sunsetPreRiseFromBs) * rp;
+            bs = normBs * (state.globalBrightness / 255.0f);
+            strip.setBrightness(255);
+            strip.fill(getSmoothColorForProgress(0.0f, sleepColors, 7, bs));
+          } else {
+            if (state.sunsetPreRise) state.sunsetPreRise = false;
+            float progress = state.sunsetDurationMillis > 0
+              ? (float)(nowMs - state.sunsetStartMs) / state.sunsetDurationMillis : 0.0f;
+            progress = constrain(progress, 0.0f, 1.0f);
+            bs = state.sunsetStartBs * (1.0f - pow(progress, 2.0f)) * (state.globalBrightness / 255.0f);
+            strip.setBrightness(255);
+            strip.fill(getSmoothColorForProgress(progress, sleepColors, 7, bs));
+          }
         }
 
         // Transition mask

@@ -54,6 +54,10 @@ struct LampState {
   unsigned long sunriseDurationMillis = 0;
   unsigned long sunsetStartMs = 0;
   unsigned long sunsetDurationMillis = 0;
+  float sunsetStartBs = 1.0f;           // Luminosité normalisée au démarrage (0.0–1.0)
+  bool sunsetPreRise = false;            // Phase de montée douce avant le fondu
+  unsigned long sunsetPreRiseEndMs = 0;
+  float sunsetPreRiseFromBs = 0.0f;     // Luminosité au début de la montée
 
   bool isSpotifySyncActive = false;
   int64_t spotifyBeats[50] = {};
