@@ -109,24 +109,17 @@ static void applyLiveDoc(const JsonDocument& doc) {
           }
 
           if (resumeBrightness < 0.0f) {
-            // Continuer : étendre la durée pour que le temps RESTANT = fadeSleepMs
-            float p_current = st.sunsetDurationMillis > 0
-              ? (float)(nowMs - st.sunsetStartMs) / (float)st.sunsetDurationMillis : 0.0f;
-            p_current = p_current < 0.0f ? 0.0f : (p_current > 1.0f ? 1.0f : p_current);
-            float remaining = 1.0f - p_current;
-            if (remaining > 0.01f) {
-              st.sunsetDurationMillis = (unsigned long)((float)fadeSleepMs / remaining);
-              // sunsetStartMs et sunsetStartBs inchangés → couleur et luminosité préservées
-            } else {
-              st.sunsetStartBs = currentNormBs > 0.01f ? currentNormBs : 0.05f;
-              st.sunsetStartMs = nowMs;
-              st.sunsetDurationMillis = fadeSleepMs;
-            }
+            // Continuer : repartir depuis la luminosité actuelle et s'éteindre en fadeSleepMs
+            st.sunsetStartBs = currentNormBs > 0.0f ? currentNormBs : 0.05f;
+            st.sunsetStartMs = nowMs;
+            st.sunsetDurationMillis = fadeSleepMs;
             st.sunsetPreRise = false;
           } else {
-            // Lecture (0.5) ou Repartir (1.0) : montée douce vers la cible puis fondu
+            // Lecture (0.5) ou Repartir (1.0) : transition douce dans les deux sens
             float targetBs = resumeBrightness > 1.0f ? 1.0f : resumeBrightness;
-            if (targetBs > currentNormBs + 0.02f) {
+            float diff = targetBs - currentNormBs;
+            if (diff < 0.0f) diff = -diff;
+            if (diff > 0.02f) {
               st.sunsetPreRise = true;
               st.sunsetPreRiseFromBs = currentNormBs;
               st.sunsetPreRiseEndMs = nowMs + 20000UL;
@@ -134,7 +127,7 @@ static void applyLiveDoc(const JsonDocument& doc) {
               st.sunsetStartMs = nowMs + 20000UL;
             } else {
               st.sunsetPreRise = false;
-              st.sunsetStartBs = targetBs < currentNormBs ? targetBs : currentNormBs;
+              st.sunsetStartBs = currentNormBs;
               st.sunsetStartMs = nowMs;
             }
             st.sunsetDurationMillis = fadeSleepMs;
