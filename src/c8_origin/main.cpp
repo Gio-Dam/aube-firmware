@@ -740,7 +740,17 @@ void loop() {
       if (litLeds == 0 && !state.isLampOn && !inTransition) {
         strip.clear(); strip.show();
       } else if (state.isLiveMode || inTransition) {
-        strip.setBrightness(state.globalBrightness);
+        {
+          uint8_t renderBrightness = state.globalBrightness;
+          if (state.isAutoMode) {
+            // Variation organique lente — somme de 2 sinus aux périodes incommensurables
+            // Cycle ~15 min (900s) + ~22 min (1300s) → résultat jamais périodique
+            float t = millis() / 1000.0f;
+            float noise = 0.025f * sinf(t / 900.0f) + 0.025f * sinf(t / 1300.0f);
+            renderBrightness = (uint8_t)constrain((int)(state.globalBrightness * (1.0f + noise)), 5, 255);
+          }
+          strip.setBrightness(renderBrightness);
+        }
 
         // Temps écoulé depuis le début de l'effet (synchronisé via UTC si disponible)
         struct timeval tvEff; gettimeofday(&tvEff, NULL);
