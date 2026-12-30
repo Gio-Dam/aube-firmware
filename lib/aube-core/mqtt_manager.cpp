@@ -98,7 +98,24 @@ static void applyAutoRecipe(const JsonDocument& doc) {
 
   // Kelvin → RGB
   int kelvin = doc["kelvin_target"] | 4000;
-  kelvinToRgb(kelvin, st.targetR, st.targetG, st.targetB);
+  uint8_t r, g, b;
+  kelvinToRgb(kelvin, r, g, b);
+
+  // Priorité à color_primary si présent (hex #RRGGBB)
+  if (doc["color_primary"].is<const char*>()) {
+    const char* hex = doc["color_primary"].as<const char*>();
+    if (hex && strlen(hex) == 7 && hex[0] == '#') {
+      char rStr[3] = {hex[1], hex[2], '\0'};
+      char gStr[3] = {hex[3], hex[4], '\0'};
+      char bStr[3] = {hex[5], hex[6], '\0'};
+      r = (uint8_t)strtol(rStr, nullptr, 16);
+      g = (uint8_t)strtol(gStr, nullptr, 16);
+      b = (uint8_t)strtol(bStr, nullptr, 16);
+    }
+  }
+  st.targetR = r;
+  st.targetG = g;
+  st.targetB = b;
 
   // Saturation (1.0 = pur, 0.0 = gris)
   float sat = doc["saturation"] | 1.0f;
