@@ -18,4 +18,7 @@ namespace NvsManager {
 
   void loadGroups(String* groups, int& count, int maxCount);
   void saveGroups(const String* groups, int count);
+
+  bool loadJustUpdated();
+  void saveJustUpdated(bool value);
 }

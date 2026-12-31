@@ -113,4 +113,19 @@ void saveGroups(const String* groups, int count) {
   prefs.end();
 }
 
+bool loadJustUpdated() {
+  Preferences prefs;
+  prefs.begin("ota", true);
+  bool v = prefs.getBool("justUpdated", false);
+  prefs.end();
+  return v;
+}
+
+void saveJustUpdated(bool value) {
+  Preferences prefs;
+  prefs.begin("ota", false);
+  prefs.putBool("justUpdated", value);
+  prefs.end();
+}
+
 } // namespace NvsManager

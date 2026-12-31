@@ -1,4 +1,5 @@
 #include "ota_manager.h"
+#include "nvs_manager.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -59,6 +60,7 @@ void checkForUpdates(const String& deviceId,
       break;
     case HTTP_UPDATE_OK:
       log("Mise à jour OK. Redémarrage...");
+      NvsManager::saveJustUpdated(true);
       ESP.restart();
       break;
   }

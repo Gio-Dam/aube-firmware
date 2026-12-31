@@ -16,7 +16,7 @@
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-origin"
-#define FIRMWARE_VERSION "v0.1.3"
+#define FIRMWARE_VERSION "v0.1.4"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              5
 #define LEDS_PER_WRAP    4
@@ -234,11 +234,7 @@ void handleSpotifySync() {
 
 void checkForUpdates() {
   static int lastPercent = -1;
-  lastPercent = -1;  // reset at start so retries work correctly
-  for (int i = 0; i < 3; i++) {
-    strip.fill(strip.Color(255, 100, 0)); strip.show(); delay(300);
-    strip.clear(); strip.show(); delay(300);
-  }
+  lastPercent = -1;
   OtaManager::checkForUpdates(
     chipId, FIRMWARE_VERSION, API_BASE_URL,
     [](const String& msg) { MqttManager::log(msg); },
@@ -510,7 +506,11 @@ void setup() {
     if (!wifiProvisioned) {
       WifiManager::startAP(apCfg, onSaved);
     } else {
-      checkForUpdates();
+      if (NvsManager::loadJustUpdated()) {
+        NvsManager::saveJustUpdated(false);
+      } else {
+        checkForUpdates();
+      }
       Scheduler::setup();
       isTimeInitialized = true;
     }
