@@ -6,3 +6,8 @@
 .vscode/settings.json
 release/
 *.bin
+
+# AI context files — ne pas publier
+CLAUDE.md
+AGENTS.md
+.agents/
