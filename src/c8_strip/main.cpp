@@ -13,7 +13,7 @@
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-strip"
-#define FIRMWARE_VERSION "v0.1.0"
+#define FIRMWARE_VERSION "v0.1.2"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              5
 
@@ -238,17 +238,14 @@ void setup() {
 // ── Loop ──────────────────────────────────────────────────────────────────────
 
 void loop() {
-  // ── Mode AP (blue blink = not connected) ──
+  // ── Mode AP ──
   if (WifiManager::isInAPMode()) {
     WifiManager::handleClient();
-    unsigned long now = millis();
-    if (now - lastUpdate > 500) {
-      lastUpdate = now;
-      static bool ledState = false;
-      ledState ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
-      strip.show();
-      ledState = !ledState;
-    }
+    // Respiration douce en blanc chaud : indique le mode configuration sans agresser les yeux
+    float v = (exp(sin(millis() / 1200.0f)) - 0.36787944f) / 2.35040238f;
+    uint8_t b = (uint8_t)(v * 22);
+    strip.fill(strip.Color(b, (uint8_t)(b * 0.55f), (uint8_t)(b * 0.18f)));
+    strip.show();
     return;
   }
 
@@ -535,6 +532,12 @@ void loop() {
             bs = state.sunsetStartBs * (1.0f - pow(progress, 2.0f)) * (state.globalBrightness / 255.0f);
             strip.setBrightness(255);
             strip.fill(getSmoothColorForProgress(progress, sleepColors, 7, bs));
+            // Fin du crépuscule : libère le contrôle pour que les alarmes planifiées puissent se déclencher
+            if (progress >= 1.0f && state.isLampOn) {
+              state.isLampOn = false;
+              state.userHasManualControl = false;
+              MqttManager::publishState();
+            }
           }
         }
 

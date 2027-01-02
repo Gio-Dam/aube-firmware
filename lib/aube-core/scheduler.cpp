@@ -47,7 +47,7 @@ void check(LampState& state,
   }
 
   DayConfig today = weeklySchedules[ptm->tm_wday];
-  if (!today.isActive) { s_lastTriggeredMinute = currentTotalMinutes; return; }
+  bool weeklyActive = today.isActive;
 
   int dawnStart = (today.wakeUpHour * 60 + today.wakeUpMinute) - today.fadeWakeUp;
   if (dawnStart < 0) dawnStart += 1440;
@@ -58,7 +58,7 @@ void check(LampState& state,
   auto startOf = [](int hour, int minute, int fade) {
     return (hour * 60 + minute - fade + 1440) % 1440;
   };
-  if (currentTotalMinutes == dawnStart || currentTotalMinutes == sleepStart ||
+  if ((weeklyActive && (currentTotalMinutes == dawnStart || currentTotalMinutes == sleepStart)) ||
       (oneTime.activeWake &&
        currentTotalMinutes == startOf(oneTime.wakeHour, oneTime.wakeMinute, oneTime.fadeWake)) ||
       (oneTime.activeSleep &&
@@ -66,6 +66,7 @@ void check(LampState& state,
     AlertManager::end(state);
   }
 
+  // Alarmes one-shot : se déclenchent même sans routine hebdomadaire active
   bool oneTimeWakeTriggered = false;
   if (oneTime.activeWake) {
     int otDawnStart = (oneTime.wakeHour * 60 + oneTime.wakeMinute) - oneTime.fadeWake;
@@ -100,6 +101,12 @@ void check(LampState& state,
         onStateChange();
       }
     }
+  }
+
+  // Routines hebdomadaires : ignorées si le jour n'est pas actif
+  if (!weeklyActive) {
+    s_lastTriggeredMinute = currentTotalMinutes;
+    return;
   }
 
   if (!oneTimeWakeTriggered && currentTotalMinutes == dawnStart &&
