@@ -16,7 +16,7 @@
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-origin"
-#define FIRMWARE_VERSION "v0.1.4"
+#define FIRMWARE_VERSION "v0.1.5"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              5
 #define LEDS_PER_WRAP    4

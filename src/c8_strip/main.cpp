@@ -13,7 +13,7 @@
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-strip"
-#define FIRMWARE_VERSION "v0.1.0"
+#define FIRMWARE_VERSION "v0.1.1"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              5
 
@@ -535,6 +535,12 @@ void loop() {
             bs = state.sunsetStartBs * (1.0f - pow(progress, 2.0f)) * (state.globalBrightness / 255.0f);
             strip.setBrightness(255);
             strip.fill(getSmoothColorForProgress(progress, sleepColors, 7, bs));
+            // Fin du crépuscule : libère le contrôle pour que les alarmes planifiées puissent se déclencher
+            if (progress >= 1.0f && state.isLampOn) {
+              state.isLampOn = false;
+              state.userHasManualControl = false;
+              MqttManager::publishState();
+            }
           }
         }
 
