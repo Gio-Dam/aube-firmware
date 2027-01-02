@@ -16,7 +16,7 @@
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-origin"
-#define FIRMWARE_VERSION "v0.1.5"
+#define FIRMWARE_VERSION "v0.1.6"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              5
 #define LEDS_PER_WRAP    4
@@ -533,17 +533,14 @@ void loop() {
   if (WifiManager::isInAPMode()) {
     WifiManager::handleClient();
     if (!state.userHasManualControl) {
-      unsigned long now = millis();
-      if (now - lastUpdate > 500) {
-        lastUpdate = now;
-        static bool ledState = false;
-        ledState ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
-        strip.show();
-        ledState = !ledState;
-      }
-      return;  // clignote bleu tant que l'IR n'a pas pris le contrôle
+      // Respiration douce en blanc chaud : portal WiFi ouvert, lampe utilisable dès la première touche IR
+      float v = (exp(sin(millis() / 1200.0f)) - 0.36787944f) / 2.35040238f;
+      uint8_t b = (uint8_t)(v * 22);
+      strip.fill(strip.Color(b, (uint8_t)(b * 0.55f), (uint8_t)(b * 0.18f)));
+      strip.show();
+      return;
     }
-    // IR a pris le contrôle → passe au rendu normal sans WiFi
+    // IR a pris le contrôle → portal WiFi reste ouvert, rendu normal sans WiFi
   }
 
   // ── Mode pairing ──
@@ -581,13 +578,11 @@ void loop() {
       }
     }
 
-    unsigned long nowP = millis();
-    if (nowP - pairingBlinkLast >= 500) {
-      pairingBlinkLast = nowP;
-      pairingBlinkOn = !pairingBlinkOn;
-      pairingBlinkOn ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
-      strip.show();
-    }
+    // Respiration douce en bleu : indique le jumelage en cours sans flash agressif
+    float vP = (exp(sin(millis() / 1200.0f)) - 0.36787944f) / 2.35040238f;
+    uint8_t bP = (uint8_t)(vP * 55);
+    strip.fill(strip.Color(0, 0, bP));
+    strip.show();
     if (irRecv.decode(&irResults)) {
       if (!irResults.repeat && irResults.decode_type == NEC)
         handleIrCommand((uint32_t)irResults.value);

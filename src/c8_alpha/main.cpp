@@ -14,7 +14,7 @@
 
 // ── Hardware constants ───────────────────────────────────────────────────────
 #define HARDWARE_MODEL   "c8-alpha"
-#define FIRMWARE_VERSION "v0.3.4"
+#define FIRMWARE_VERSION "v0.3.5"
 #define API_BASE_URL     "https://iot.comm-unic8.fr"
 #define PIN              16
 #define LEDS_PER_WRAP    4
@@ -246,14 +246,11 @@ void loop() {
   // ── Mode AP ──
   if (WifiManager::isInAPMode()) {
     WifiManager::handleClient();
-    unsigned long now = millis();
-    if (now - lastUpdate > 500) {
-      lastUpdate = now;
-      static bool ledState = false;
-      ledState ? strip.fill(strip.Color(0, 0, 255)) : strip.clear();
-      strip.show();
-      ledState = !ledState;
-    }
+    // Respiration douce en blanc chaud : indique le mode configuration sans agresser les yeux
+    float v = (exp(sin(millis() / 1200.0f)) - 0.36787944f) / 2.35040238f;
+    uint8_t b = (uint8_t)(v * 22);
+    strip.fill(strip.Color(b, (uint8_t)(b * 0.55f), (uint8_t)(b * 0.18f)));
+    strip.show();
     return;
   }
 
